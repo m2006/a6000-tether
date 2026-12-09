@@ -284,74 +284,90 @@ enum PhotoEditBuiltInPresets {
         EditPreset(
             id: UUID(uuidString: "11111111-1111-1111-1111-111111111101")!,
             name: "通透",
-            adjustments: PhotoEditAdjustments(
-                exposure: 0.15, contrast: 0.12, highlights: -0.18, shadows: 0.12,
-                vibrance: 0.1, saturation: 0.06, temperature: 0.05, sharpness: 0.25, clarity: 0.08
-            ),
+            adjustments: {
+                var a = PhotoEditAdjustments()
+                a.exposure = 0.15; a.contrast = 0.12; a.highlights = -0.18; a.shadows = 0.12
+                a.temperature = 0.05; a.vibrance = 0.1; a.saturation = 0.06; a.clarity = 0.08; a.sharpness = 0.25
+                return a
+            }(),
             isBuiltIn: true
         ),
         EditPreset(
             id: UUID(uuidString: "11111111-1111-1111-1111-111111111102")!,
             name: "胶片",
-            adjustments: PhotoEditAdjustments(
-                exposure: 0.05, contrast: 0.22, highlights: -0.25, shadows: 0.2,
-                saturation: -0.12, temperature: 0.18, tint: 0.06, sharpness: 0.15, vignette: 0.25
-            ),
+            adjustments: {
+                var a = PhotoEditAdjustments()
+                a.exposure = 0.05; a.contrast = 0.22; a.highlights = -0.25; a.shadows = 0.2
+                a.temperature = 0.18; a.tint = 0.06; a.saturation = -0.12; a.sharpness = 0.15; a.vignette = 0.25
+                return a
+            }(),
             isBuiltIn: true
         ),
         EditPreset(
             id: UUID(uuidString: "11111111-1111-1111-1111-111111111103")!,
             name: "冷调",
-            adjustments: PhotoEditAdjustments(
-                exposure: 0.05, contrast: 0.1, highlights: -0.1, shadows: 0.08,
-                saturation: -0.05, temperature: -0.28, tint: -0.05, sharpness: 0.2
-            ),
+            adjustments: {
+                var a = PhotoEditAdjustments()
+                a.exposure = 0.05; a.contrast = 0.1; a.highlights = -0.1; a.shadows = 0.08
+                a.temperature = -0.28; a.tint = -0.05; a.saturation = -0.05; a.sharpness = 0.2
+                return a
+            }(),
             isBuiltIn: true
         ),
         EditPreset(
             id: UUID(uuidString: "11111111-1111-1111-1111-111111111104")!,
             name: "暖阳",
-            adjustments: PhotoEditAdjustments(
-                exposure: 0.2, contrast: 0.08, highlights: -0.12, shadows: 0.15,
-                vibrance: 0.12, saturation: 0.12, temperature: 0.32, tint: 0.04, sharpness: 0.18
-            ),
+            adjustments: {
+                var a = PhotoEditAdjustments()
+                a.exposure = 0.2; a.contrast = 0.08; a.highlights = -0.12; a.shadows = 0.15
+                a.temperature = 0.32; a.tint = 0.04; a.vibrance = 0.12; a.saturation = 0.12; a.sharpness = 0.18
+                return a
+            }(),
             isBuiltIn: true
         ),
         EditPreset(
             id: UUID(uuidString: "11111111-1111-1111-1111-111111111105")!,
             name: "黑白",
-            adjustments: PhotoEditAdjustments(
-                exposure: 0.05, contrast: 0.28, highlights: -0.15, shadows: 0.1,
-                saturation: -1.0, sharpness: 0.3, clarity: 0.15
-            ),
+            adjustments: {
+                var a = PhotoEditAdjustments()
+                a.exposure = 0.05; a.contrast = 0.28; a.highlights = -0.15; a.shadows = 0.1
+                a.saturation = -1.0; a.clarity = 0.15; a.sharpness = 0.3
+                return a
+            }(),
             isBuiltIn: true
         ),
         EditPreset(
             id: UUID(uuidString: "11111111-1111-1111-1111-111111111106")!,
             name: "电影感",
-            adjustments: PhotoEditAdjustments(
-                exposure: -0.05, contrast: 0.2, highlights: -0.3, shadows: 0.18,
-                saturation: -0.18, temperature: -0.08, tint: 0.08, sharpness: 0.22, vignette: 0.35
-            ),
+            adjustments: {
+                var a = PhotoEditAdjustments()
+                a.exposure = -0.05; a.contrast = 0.2; a.highlights = -0.3; a.shadows = 0.18
+                a.temperature = -0.08; a.tint = 0.08; a.saturation = -0.18; a.sharpness = 0.22; a.vignette = 0.35
+                return a
+            }(),
             isBuiltIn: true
         ),
         EditPreset(
             id: UUID(uuidString: "11111111-1111-1111-1111-111111111107")!,
             name: "清新",
-            adjustments: PhotoEditAdjustments(
-                exposure: 0.18, contrast: 0.05, highlights: -0.08, shadows: 0.2,
-                whites: 0.08, vibrance: 0.18, saturation: 0.05, temperature: -0.05, clarity: -0.05
-            ),
+            adjustments: {
+                var a = PhotoEditAdjustments()
+                a.exposure = 0.18; a.contrast = 0.05; a.highlights = -0.08; a.shadows = 0.2
+                a.whites = 0.08; a.temperature = -0.05; a.vibrance = 0.18; a.saturation = 0.05; a.clarity = -0.05
+                return a
+            }(),
             isBuiltIn: true
         ),
         EditPreset(
             id: UUID(uuidString: "11111111-1111-1111-1111-111111111108")!,
             name: "人像柔光",
-            adjustments: PhotoEditAdjustments(
-                exposure: 0.12, contrast: -0.05, highlights: -0.15, shadows: 0.15,
-                temperature: 0.12, vibrance: 0.08, clarity: -0.1, sharpness: 0.1,
-                beautySmooth: 0.35, beautyWhiten: 0.25
-            ),
+            adjustments: {
+                var a = PhotoEditAdjustments()
+                a.exposure = 0.12; a.contrast = -0.05; a.highlights = -0.15; a.shadows = 0.15
+                a.temperature = 0.12; a.vibrance = 0.08; a.clarity = -0.1; a.sharpness = 0.1
+                a.beautySmooth = 0.35; a.beautyWhiten = 0.25
+                return a
+            }(),
             isBuiltIn: true
         )
     ]

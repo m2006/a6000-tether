@@ -3,7 +3,6 @@ import AVFoundation
 import UIKit
 import SwiftUI
 
-@MainActor
 final class DeviceCameraModel: NSObject, ObservableObject {
     @Published var isSessionRunning = false
     @Published var isFront = false
@@ -23,7 +22,7 @@ final class DeviceCameraModel: NSObject, ObservableObject {
             configureAndStart()
         case .notDetermined:
             AVCaptureDevice.requestAccess(for: .video) { [weak self] ok in
-                Task { @MainActor in
+                DispatchQueue.main.async {
                     if ok { self?.configureAndStart() }
                     else { self?.errorMessage = "没有相机权限" }
                 }
@@ -38,7 +37,7 @@ final class DeviceCameraModel: NSObject, ObservableObject {
             if self.session.isRunning {
                 self.session.stopRunning()
             }
-            Task { @MainActor in self.isSessionRunning = false }
+            DispatchQueue.main.async { self.isSessionRunning = false }
         }
     }
 
@@ -92,7 +91,7 @@ final class DeviceCameraModel: NSObject, ObservableObject {
                   let input = try? AVCaptureDeviceInput(device: device),
                   self.session.canAddInput(input) else {
                 self.session.commitConfiguration()
-                Task { @MainActor in self.errorMessage = "无法打开相机" }
+                DispatchQueue.main.async { self.errorMessage = "无法打开相机" }
                 return
             }
             self.session.addInput(input)
@@ -101,7 +100,7 @@ final class DeviceCameraModel: NSObject, ObservableObject {
             }
             self.session.commitConfiguration()
             self.session.startRunning()
-            Task { @MainActor in
+            DispatchQueue.main.async {
                 self.isSessionRunning = true
                 self.errorMessage = nil
             }
@@ -115,20 +114,20 @@ extension DeviceCameraModel: AVCapturePhotoCaptureDelegate {
         didFinishProcessingPhoto photo: AVCapturePhoto,
         error: Error?
     ) {
-        Task { @MainActor in
+        DispatchQueue.main.async {
             if let error {
-                continuation?.resume(throwing: error)
-                continuation = nil
+                self.continuation?.resume(throwing: error)
+                self.continuation = nil
                 return
             }
             guard let data = photo.fileDataRepresentation(),
                   let image = UIImage(data: data) else {
-                continuation?.resume(throwing: CameraError.decodeFailed)
-                continuation = nil
+                self.continuation?.resume(throwing: CameraError.decodeFailed)
+                self.continuation = nil
                 return
             }
-            continuation?.resume(returning: image.normalizedUpOrientation())
-            continuation = nil
+            self.continuation?.resume(returning: image.normalizedUpOrientation())
+            self.continuation = nil
         }
     }
 }

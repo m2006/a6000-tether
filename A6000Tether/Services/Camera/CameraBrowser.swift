@@ -18,9 +18,8 @@ final class CameraBrowser: NSObject, ICDeviceBrowserDelegate {
         super.init()
         browser.delegate = self
         // 本地 USB 相机（Lightning / USB-C OTG）
-        browser.browsedDeviceTypeMask = ICDeviceTypeMask(
-            rawValue: ICDeviceTypeMask.camera.rawValue | ICDeviceLocationTypeMask.local.rawValue
-        )
+        let combined = ICDeviceTypeMask.camera.rawValue | ICDeviceLocationTypeMask.local.rawValue
+        browser.browsedDeviceTypeMask = ICDeviceTypeMask(rawValue: combined) ?? .camera
     }
 
     func start() {

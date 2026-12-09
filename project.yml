@@ -29,9 +29,9 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.xlan7.a6000-tether
-        PRODUCT_NAME: A6000联机拍摄
-        MARKETING_VERSION: "1.0.4"
-        CURRENT_PROJECT_VERSION: "5"
+        PRODUCT_NAME: LanYingXiang
+        MARKETING_VERSION: "1.0.5"
+        CURRENT_PROJECT_VERSION: "6"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_FILE: A6000Tether/Info.plist
         INFOPLIST_KEY_CFBundleDisplayName: 澜影像

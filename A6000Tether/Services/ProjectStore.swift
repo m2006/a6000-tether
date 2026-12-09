@@ -104,9 +104,15 @@ enum ProjectStore {
     // MARK: - Legacy migration (flat Documents → default project)
 
     private static let migratedKey = "legacyPhotosMigratedV1"
+    /// savePhotoMeta -> touchProject -> loadProjects -> migrateLegacyIfNeeded。
+    /// 迁移尚未写完成标记时会再次进入迁移，造成无限递归，启动即栈溢出闪退、黑屏。
+    private static var isMigratingLegacy = false
 
     static func migrateLegacyIfNeeded() {
+        guard !isMigratingLegacy else { return }
         guard !UserDefaults.standard.bool(forKey: migratedKey) else { return }
+        isMigratingLegacy = true
+        defer { isMigratingLegacy = false }
         let legacy = PhotoStore.loadExistingPhotosFromRootDocuments()
         if legacy.isEmpty {
             UserDefaults.standard.set(true, forKey: migratedKey)

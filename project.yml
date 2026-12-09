@@ -21,18 +21,19 @@ targets:
     dependencies:
       - sdk: ImageCaptureCore.framework
       - sdk: Photos.framework
+      - sdk: CoreImage.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.xlan7.a6000-tether
         PRODUCT_NAME: A6000联机拍摄
-        MARKETING_VERSION: "1.0.2"
-        CURRENT_PROJECT_VERSION: "3"
+        MARKETING_VERSION: "1.0.3"
+        CURRENT_PROJECT_VERSION: "4"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_FILE: A6000Tether/Info.plist
         INFOPLIST_KEY_CFBundleDisplayName: A6000联机拍摄
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
-        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: 将联机拍摄的照片保存到系统相册，方便在其他 App 中查看和分享。
         INFOPLIST_KEY_NSCameraUsageDescription: 用于通过 USB 连接索尼 A6000 等外接相机，接收联机拍摄的照片。

@@ -8,6 +8,7 @@ struct PhotoDetailView: View {
     @State private var currentID: CapturedPhoto.ID
     @State private var confirmDelete = false
     @State private var saveMessage: String?
+    @State private var editingPhoto: CapturedPhoto?
 
     init(photos: [CapturedPhoto], initialPhotoID: CapturedPhoto.ID, onDelete: ((CapturedPhoto) -> Void)? = nil) {
         // photos / onDelete 保留参数以兼容调用处；实际以 controller 为准
@@ -34,8 +35,11 @@ struct PhotoDetailView: View {
                 } else {
                     TabView(selection: $currentID) {
                         ForEach(photos) { photo in
-                            ZoomableImagePage(photo: photo)
-                                .tag(photo.id)
+                            ZoomableImagePage(
+                                photo: photo,
+                                image: controller.displayImage(for: photo)
+                            )
+                            .tag(photo.id)
                         }
                     }
                     .tabViewStyle(.page(indexDisplayMode: .automatic))
@@ -70,12 +74,23 @@ struct PhotoDetailView: View {
                 if let photo = currentPhoto {
                     HStack(spacing: 12) {
                         Button {
+                            editingPhoto = photo
+                        } label: {
+                            Label("修图", systemImage: "slider.horizontal.3")
+                                .font(.subheadline.weight(.medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
                             Task {
                                 let message = await controller.savePhotoToAlbum(photo)
                                 saveMessage = message
                             }
                         } label: {
-                            Label("保存到相册", systemImage: "square.and.arrow.down")
+                            Label("保存原图", systemImage: "square.and.arrow.down")
                                 .font(.subheadline.weight(.medium))
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)
@@ -117,6 +132,10 @@ struct PhotoDetailView: View {
             } message: {
                 Text("会从本应用删除该文件。")
             }
+            .fullScreenCover(item: $editingPhoto) { photo in
+                PhotoEditorView(photo: photo)
+                    .environmentObject(controller)
+            }
             .overlay(alignment: .top) {
                 if let saveMessage {
                     Text(saveMessage)
@@ -149,6 +168,7 @@ struct PhotoDetailView: View {
 /// 适配进屏幕，支持双指缩放、拖动、双击复位。
 private struct ZoomableImagePage: View {
     let photo: CapturedPhoto
+    let image: UIImage?
 
     @State private var scale: CGFloat = 1
     @State private var lastScale: CGFloat = 1
@@ -157,7 +177,7 @@ private struct ZoomableImagePage: View {
 
     var body: some View {
         GeometryReader { geo in
-            if let image = photo.loadImage() {
+            if let image {
                 let fit = fittedSize(imageSize: image.size, in: geo.size)
                 Image(uiImage: image)
                     .resizable()
@@ -183,6 +203,12 @@ private struct ZoomableImagePage: View {
             }
         }
         .background(Color.black)
+        .onChange(of: photo.id) { _, _ in
+            scale = 1
+            lastScale = 1
+            offset = .zero
+            lastOffset = .zero
+        }
     }
 
     private var magnifyGesture: some Gesture {

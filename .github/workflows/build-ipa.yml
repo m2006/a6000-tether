@@ -88,6 +88,20 @@ jobs:
             exit 1
           fi
           echo "Using app: $APP_PATH"
+          echo "---- Info.plist orientations ----"
+          PLIST="$APP_PATH/Info.plist"
+          if [ -f "$PLIST" ]; then
+            plutil -p "$PLIST" | tee build/info-plist-dump.txt | grep -A6 -E 'UISupportedInterfaceOrientations|CFBundleShortVersionString|CFBundleVersion' || true
+            # Fail if portrait-only slipped through
+            if ! plutil -extract UISupportedInterfaceOrientations xml1 -o - "$PLIST" | grep -q LandscapeLeft; then
+              echo "ERROR: UISupportedInterfaceOrientations missing LandscapeLeft" >&2
+              plutil -p "$PLIST" || true
+              exit 1
+            fi
+          else
+            echo "ERROR: Info.plist not found in app bundle" >&2
+            exit 1
+          fi
           mkdir -p build/Payload
           cp -R "$APP_PATH" build/Payload/
           cd build

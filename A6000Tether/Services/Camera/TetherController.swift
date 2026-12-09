@@ -14,6 +14,16 @@ final class TetherController: NSObject, ObservableObject {
     @Published private(set) var isDownloading = false
     @Published private(set) var selectedPhotoID: CapturedPhoto.ID?
 
+    /// fileName → 修图参数（内存缓存，落盘到 PhotoEditStore）
+    @Published private(set) var adjustmentsByFileName: [String: PhotoEditAdjustments] = [:]
+    @Published private(set) var presets: [EditPreset] = []
+    @Published var newPhotoEffectPolicy: NewPhotoEffectPolicy = PhotoEditStore.newPhotoEffectPolicy {
+        didSet { PhotoEditStore.newPhotoEffectPolicy = newPhotoEffectPolicy }
+    }
+    @Published var newPhotoEffectPresetID: UUID? = PhotoEditStore.newPhotoEffectPresetID {
+        didSet { PhotoEditStore.newPhotoEffectPresetID = newPhotoEffectPresetID }
+    }
+
     private let browser = CameraBrowser()
     private var session: SonyCameraSession?
     private var pollTask: Task<Void, Never>?
@@ -31,7 +41,12 @@ final class TetherController: NSObject, ObservableObject {
             if let hash = photo.contentHash {
                 seenContentHashes.insert(hash)
             }
+            let adj = PhotoEditStore.loadAdjustments(forFileName: photo.fileName)
+            if !adj.isIdentity {
+                adjustmentsByFileName[photo.fileName] = adj
+            }
         }
+        presets = PhotoEditStore.allPresets()
     }
 
     var selectedPhoto: CapturedPhoto? {
@@ -87,6 +102,8 @@ final class TetherController: NSObject, ObservableObject {
 
     func deletePhoto(_ photo: CapturedPhoto) {
         PhotoStore.deletePhoto(photo)
+        PhotoEditStore.deleteAdjustments(forFileName: photo.fileName)
+        adjustmentsByFileName.removeValue(forKey: photo.fileName)
         if let hash = photo.contentHash {
             seenContentHashes.remove(hash)
         }
@@ -112,6 +129,89 @@ final class TetherController: NSObject, ObservableObject {
             return "已保存到系统相册：\(photo.fileName)"
         } catch {
             return "保存失败：\(error.localizedDescription)"
+        }
+    }
+
+    // MARK: - Edits
+
+    func adjustments(for photo: CapturedPhoto) -> PhotoEditAdjustments {
+        adjustmentsByFileName[photo.fileName] ?? .identity
+    }
+
+    func saveAdjustments(_ adjustments: PhotoEditAdjustments, for photo: CapturedPhoto) {
+        let clamped = adjustments.clamped()
+        if clamped.isIdentity {
+            adjustmentsByFileName.removeValue(forKey: photo.fileName)
+        } else {
+            adjustmentsByFileName[photo.fileName] = clamped
+        }
+        PhotoEditStore.saveAdjustments(clamped, forFileName: photo.fileName)
+        if !clamped.isIdentity {
+            PhotoEditStore.lastAdjustments = clamped
+        }
+        objectWillChange.send()
+    }
+
+    @discardableResult
+    func syncAdjustments(_ adjustments: PhotoEditAdjustments, from source: CapturedPhoto) -> Int {
+        var count = 0
+        for photo in photos where photo.id != source.id {
+            saveAdjustments(adjustments, for: photo)
+            count += 1
+        }
+        return count
+    }
+
+    func saveUserPreset(name: String, adjustments: PhotoEditAdjustments) {
+        var user = PhotoEditStore.loadUserPresets()
+        user.insert(EditPreset(name: name, adjustments: adjustments.clamped(), isBuiltIn: false), at: 0)
+        PhotoEditStore.saveUserPresets(user)
+        presets = PhotoEditStore.allPresets()
+    }
+
+    func deleteUserPreset(_ preset: EditPreset) {
+        guard !preset.isBuiltIn else { return }
+        var user = PhotoEditStore.loadUserPresets()
+        user.removeAll { $0.id == preset.id }
+        PhotoEditStore.saveUserPresets(user)
+        if newPhotoEffectPresetID == preset.id {
+            newPhotoEffectPresetID = nil
+        }
+        presets = PhotoEditStore.allPresets()
+    }
+
+    func displayImage(for photo: CapturedPhoto, maxPixelSize: CGFloat? = 2200) -> UIImage? {
+        guard let base = photo.loadImage() else { return nil }
+        let adj = adjustments(for: photo)
+        if adj.isIdentity { return base }
+        return PhotoEditEngine.render(image: base, adjustments: adj, maxPixelSize: maxPixelSize) ?? base
+    }
+
+    func displayThumbnail(for photo: CapturedPhoto) -> UIImage? {
+        let adj = adjustments(for: photo)
+        if adj.isIdentity {
+            return photo.loadThumbnail()
+        }
+        guard let base = photo.loadThumbnail(maxPixelSize: 480) else { return photo.loadThumbnail() }
+        return PhotoEditEngine.render(image: base, adjustments: adj, maxPixelSize: 480) ?? base
+    }
+
+    func saveEditedJPEGToAlbum(data: Data, suggestedName: String) async -> String {
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else {
+            return "没有相册写入权限，请在设置里允许添加照片。"
+        }
+        let stem = (suggestedName as NSString).deletingPathExtension
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("\(stem)-edited-\(UUID().uuidString.prefix(6)).jpg")
+        do {
+            try data.write(to: temp, options: .atomic)
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: temp)
+            }
+            try? FileManager.default.removeItem(at: temp)
+            return "已导出修图到系统相册（原图未改动）"
+        } catch {
+            return "导出失败：\(error.localizedDescription)"
         }
     }
 
@@ -242,13 +342,30 @@ final class TetherController: NSObject, ObservableObject {
             } else {
                 seenContentHashes.insert(hash)
             }
+
+            // 新联机照片：按策略套用上一张效果 / 预设 / 无效果
+            let incoming = PhotoEditStore.adjustmentsForIncomingPhoto()
+            if !incoming.isIdentity {
+                adjustmentsByFileName[photo.fileName] = incoming
+                PhotoEditStore.saveAdjustments(incoming, forFileName: photo.fileName)
+            }
+
             photos.insert(photo, at: 0)
             latestPhoto = photo
             selectedPhotoID = photo.id
+            let effectNote: String
+            switch newPhotoEffectPolicy {
+            case .none:
+                effectNote = ""
+            case .last:
+                effectNote = incoming.isIdentity ? "" : " · 已套用上一张效果"
+            case .preset:
+                effectNote = incoming.isIdentity ? "" : " · 已套用预设"
+            }
             if connectedNote {
-                statusDetail = "已连接，并取回相机里已有的一张照片：\(photo.fileName)"
+                statusDetail = "已连接，并取回相机里已有的一张照片：\(photo.fileName)\(effectNote)"
             } else {
-                statusDetail = "已收到 \(photo.fileName) · \(photo.dimensionText) · \(photo.formattedByteSize)"
+                statusDetail = "已收到 \(photo.fileName) · \(photo.dimensionText) · \(photo.formattedByteSize)\(effectNote)"
             }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         } catch {

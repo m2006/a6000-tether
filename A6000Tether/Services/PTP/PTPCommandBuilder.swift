@@ -28,9 +28,56 @@ enum PTPCommandBuilder {
 }
 
 enum PTPResponseParser {
+    static func isResponseContainer(_ data: Data) -> Bool {
+        guard data.count >= 12 else { return false }
+        let declared = data.readLE(UInt32.self, at: 0)
+        let type = data.readLE(UInt16.self, at: 4)
+        return type == PTPContainerType.response.rawValue && declared >= 12 && declared <= UInt32(data.count)
+    }
+
+    /// 选出 Type-3 响应容器。ImageCaptureCore 两个返回缓冲的顺序不稳定：
+    /// 第二个名字叫 ptpResponseData，实测索尼连接命令的 8 字节全 0 数据阶段可能在第一个。
+    static func splitCompletion(first: Data, second: Data) -> (response: Data, data: Data) {
+        let firstIsResponse = isResponseContainer(first)
+        let secondIsResponse = isResponseContainer(second)
+        if secondIsResponse && !firstIsResponse {
+            return (second, first)
+        }
+        if firstIsResponse && !secondIsResponse {
+            return (first, second)
+        }
+        if secondIsResponse {
+            return (second, first)
+        }
+        // 都不是标准响应容器时，优先用较长且至少 12 字节的那个当响应。
+        if second.count >= 12 && second.count >= first.count {
+            return (second, first)
+        }
+        if first.count >= 12 {
+            return (first, second)
+        }
+        return (second, first)
+    }
+
+    static func hexPrefix(_ data: Data, limit: Int = 16) -> String {
+        let slice = data.prefix(limit)
+        let hex = slice.map { String(format: "%02X", $0) }.joined(separator: " ")
+        if data.count > limit {
+            return "\(hex) …(\(data.count)B)"
+        }
+        return "\(hex) (\(data.count)B)"
+    }
+
     static func responseCode(from response: Data) throws -> UInt16 {
+        if isResponseContainer(response) {
+            return response.readLE(UInt16.self, at: 6)
+        }
+        // 没有容器头时，若只有 2 字节响应码。
+        if response.count == 2 {
+            return response.readLE(UInt16.self, at: 0)
+        }
         guard response.count >= 8 else {
-            throw PTPError.truncated(message: "响应少于 8 字节")
+            throw PTPError.truncated(message: "响应少于 8 字节：\(hexPrefix(response))")
         }
         return response.readLE(UInt16.self, at: 6)
     }
@@ -40,7 +87,7 @@ enum PTPResponseParser {
         if code == PTPResponseCode.ok || alsoAccept.contains(code) {
             return
         }
-        throw PTPError.badResponse(code: code)
+        throw PTPError.badResponse(code: code, detail: hexPrefix(response))
     }
 
     /// 解析 PTP 事件容器，返回 (eventCode, parameters)。

@@ -90,7 +90,7 @@ struct PTPObjectInfo {
 }
 
 enum PTPError: LocalizedError {
-    case badResponse(code: UInt16)
+    case badResponse(code: UInt16, detail: String)
     case truncated(message: String)
     case notReady
     case deviceMissing
@@ -99,8 +99,8 @@ enum PTPError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .badResponse(let code):
-            return String(format: "PTP 响应错误 0x%04X", code)
+        case .badResponse(let code, let detail):
+            return String(format: "PTP 响应错误 0x%04X（%@）", code, detail)
         case .truncated(let message):
             return "数据不完整：\(message)"
         case .notReady:

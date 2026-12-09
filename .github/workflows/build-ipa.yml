@@ -91,7 +91,7 @@ jobs:
           mkdir -p build/Payload
           cp -R "$APP_PATH" build/Payload/
           cd build
-          zip -r -UN=UTF8 "A6000联机拍摄-unsigned.ipa" Payload
+          zip -r "A6000联机拍摄-unsigned.ipa" Payload
           ls -lh "A6000联机拍摄-unsigned.ipa"
 
       - name: Upload IPA artifact

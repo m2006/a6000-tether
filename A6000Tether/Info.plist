@@ -7,7 +7,11 @@
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>将联机拍摄的照片保存到系统相册，方便在其他 App 中查看和分享。</string>
+	<string>将联机拍摄、本机拍摄或修图导出的照片保存到系统相册。</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>从系统相册导入照片到项目中进行修图。</string>
+	<key>NSCameraUsageDescription</key>
+	<string>使用 iPhone 相机拍照入库，或通过 USB 连接索尼 A6000 等外接相机接收联机照片。</string>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>

@@ -219,16 +219,44 @@ enum ImagePayloadTrimmer {
         return data.subdata(in: start ..< end)
     }
 
-    /// 若数据前有索尼包装 / Type-2 头，从 JPEG / TIFF(ARW) 头开始截取；JPEG 截到 EOI。
+    /// 是否为 TIFF / ARW 头（小端 II*\\0 或大端 MM\\0*）。
+    static func isTIFFHeader(_ data: Data, at offset: Int = 0) -> Bool {
+        guard data.count >= offset + 4 else { return false }
+        let b0 = data[offset], b1 = data[offset + 1], b2 = data[offset + 2], b3 = data[offset + 3]
+        return (b0 == 0x49 && b1 == 0x49 && b2 == 0x2A && b3 == 0x00)
+            || (b0 == 0x4D && b1 == 0x4D && b2 == 0x00 && b3 == 0x2A)
+    }
+
+    /// 若数据前有索尼包装 / Type-2 头，从 JPEG / TIFF(ARW) 头开始截取。
+    /// 关键：先认 TIFF/ARW。索尼 ARW 是 TIFF 结构，内嵌 JPEG 预览；
+    /// 若先抽 JPEG，会把整份 RAW 丢掉只剩预览。
     static func trimToImagePayload(_ data: Data) -> Data {
         let stripped = stripPTPDataContainer(data)
+
+        // 在文件开头附近找 TIFF：命中则保留完整 ARW/TIFF，绝不抽内嵌 JPEG。
+        if let tiffLE = findHeader(stripped, bytes: [0x49, 0x49, 0x2A, 0x00], searchLimit: 64) {
+            let jpegNear = findHeader(stripped, bytes: [0xFF, 0xD8], searchLimit: 64)
+            if jpegNear == nil || tiffLE <= jpegNear! {
+                return stripped.subdata(in: tiffLE ..< stripped.count)
+            }
+        }
+        if let tiffBE = findHeader(stripped, bytes: [0x4D, 0x4D, 0x00, 0x2A], searchLimit: 64) {
+            let jpegNear = findHeader(stripped, bytes: [0xFF, 0xD8], searchLimit: 64)
+            if jpegNear == nil || tiffBE <= jpegNear! {
+                return stripped.subdata(in: tiffBE ..< stripped.count)
+            }
+        }
+
+        // 纯 JPEG：截到 EOI
         if let jpeg = extractJPEG(stripped) {
             return jpeg
         }
-        if let tiffLE = findHeader(stripped, bytes: [0x49, 0x49, 0x2A, 0x00]) {
+
+        // 兜底：更大范围再找一次 TIFF
+        if let tiffLE = findHeader(stripped, bytes: [0x49, 0x49, 0x2A, 0x00], searchLimit: 4096) {
             return stripped.subdata(in: tiffLE ..< stripped.count)
         }
-        if let tiffBE = findHeader(stripped, bytes: [0x4D, 0x4D, 0x00, 0x2A]) {
+        if let tiffBE = findHeader(stripped, bytes: [0x4D, 0x4D, 0x00, 0x2A], searchLimit: 4096) {
             return stripped.subdata(in: tiffBE ..< stripped.count)
         }
         return stripped

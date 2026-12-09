@@ -2,12 +2,12 @@ import SwiftUI
 
 @main
 struct A6000TetherApp: App {
-    @StateObject private var controller = TetherController()
+    @StateObject private var studio = StudioController()
 
     var body: some Scene {
         WindowGroup {
             ContentView()
-                .environmentObject(controller)
+                .environmentObject(studio)
                 .preferredColorScheme(.dark)
         }
     }

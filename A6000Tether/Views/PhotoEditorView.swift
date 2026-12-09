@@ -1,19 +1,25 @@
 import SwiftUI
+import Vision
 import Photos
+import UniformTypeIdentifiers
 
 struct PhotoEditorView: View {
     let photo: CapturedPhoto
 
-    @EnvironmentObject private var controller: TetherController
+    @EnvironmentObject private var studio: StudioController
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     @State private var adjustments: PhotoEditAdjustments
     @State private var undoStack: [PhotoEditAdjustments] = []
     @State private var redoStack: [PhotoEditAdjustments] = []
     @State private var selectedTab: EditorTab = .color
+    @State private var colorSub: ColorSub = .basic
     @State private var previewImage: UIImage?
     @State private var basePreview: UIImage?
     @State private var fullImage: UIImage?
+    @State private var face: VNFaceObservation?
+    @State private var faceChecked = false
     @State private var isComparing = false
     @State private var showSavePreset = false
     @State private var presetName = ""
@@ -24,152 +30,203 @@ struct PhotoEditorView: View {
     @State private var cropAspect: CropAspectPreset = .free
     @State private var isCropping = false
     @State private var draftCrop: CGRect = CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8)
-    @State private var renderTask: Task<Void, Never>?
+    @State private var isRendering = false
+    @State private var pendingAdjustments: PhotoEditAdjustments?
     @State private var sliderUndoPushed = false
+    @State private var liquifyMode: LiquifyMode = .push
+    @State private var brushRadius: Double = 0.08
+    @State private var brushStrength: Double = 0.45
+    @State private var currentStrokePoints: [CodablePoint] = []
+    @State private var hslBand: HSLBand = .red
+    @State private var currentPhotoID: CapturedPhoto.ID
 
-    private let previewMaxPixels: CGFloat = 1600
+    private let previewMaxPixels: CGFloat = 1280
+
+    private var isLandscape: Bool { verticalSizeClass == .compact }
+
+    private var currentPhoto: CapturedPhoto {
+        studio.photos.first(where: { $0.id == currentPhotoID }) ?? photo
+    }
 
     init(photo: CapturedPhoto) {
         self.photo = photo
-        _adjustments = State(initialValue: PhotoEditStore.loadAdjustments(forFileName: photo.fileName))
+        _currentPhotoID = State(initialValue: photo.id)
+        _adjustments = State(initialValue: .identity)
     }
 
     var body: some View {
         NavigationStack {
             ZStack {
                 Color.black.ignoresSafeArea()
-
-                VStack(spacing: 0) {
-                    previewArea
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    if isCropping {
-                        cropControls
-                    } else {
-                        tabBar
-                        tabContent
-                            .frame(height: selectedTab == .preset ? 150 : 168)
-                    }
+                if isLandscape {
+                    landscapeLayout
+                } else {
+                    portraitLayout
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
                 }
                 ToolbarItem(placement: .principal) {
-                    Text("修图")
-                        .font(.headline)
+                    VStack(spacing: 1) {
+                        Text("修图").font(.headline)
+                        Text("\(currentPhoto.mediaKind.badgeTitle) · \(currentPhoto.fileName)")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button("完成") { commitAndDismiss() }
                         .fontWeight(.semibold)
                 }
             }
-            .safeAreaInset(edge: .top) {
-                editorToolbar
-            }
-            .overlay(alignment: .bottom) {
-                if let toast {
-                    Text(toast)
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .padding(.bottom, 12)
-                }
-            }
             .alert("保存为预设", isPresented: $showSavePreset) {
                 TextField("预设名称", text: $presetName)
                 Button("保存") { saveCurrentAsPreset() }
                 Button("取消", role: .cancel) {}
-            } message: {
-                Text("把当前色彩与构图参数存成可复用预设。")
             }
-            .confirmationDialog("同步到本次其它照片？", isPresented: $showSyncConfirm, titleVisibility: .visible) {
+            .confirmationDialog("同步到本项目其它照片？", isPresented: $showSyncConfirm, titleVisibility: .visible) {
                 Button("同步效果") {
-                    let count = controller.syncAdjustments(adjustments, from: photo)
-                    flash("已同步到另外 \(count) 张照片")
+                    let count = studio.syncAdjustments(adjustments, from: currentPhoto)
+                    flash("已同步到另外 \(count) 张")
                 }
                 Button("取消", role: .cancel) {}
-            } message: {
-                Text("会覆盖其它照片现有的本地修图参数，原图文件不会改动。")
             }
             .sheet(isPresented: $showExportShare) {
                 if let exportURL {
                     ActivityView(activityItems: [exportURL])
                 }
             }
-            .onAppear(perform: loadBase)
+            .overlay(alignment: .top) {
+                if let toast {
+                    Text(toast)
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(.black.opacity(0.75), in: Capsule())
+                        .padding(.top, 56)
+                }
+            }
+            .onAppear {
+                adjustments = studio.adjustments(for: currentPhoto)
+                loadBase()
+            }
             .onChange(of: adjustments) { _, newValue in
                 schedulePreview(newValue)
+            }
+            .onChange(of: currentPhotoID) { _, _ in
+                adjustments = studio.adjustments(for: currentPhoto)
+                undoStack.removeAll()
+                redoStack.removeAll()
+                loadBase()
             }
         }
         .preferredColorScheme(.dark)
     }
 
-    // MARK: - Top toolbar
+    // MARK: Layouts
+
+    private var portraitLayout: some View {
+        VStack(spacing: 0) {
+            editorToolbar
+            previewArea
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            filmStrip
+            if isCropping {
+                cropControls
+            } else {
+                tabBar
+                tabContent
+                    .frame(height: panelHeight)
+            }
+        }
+    }
+
+    private var landscapeLayout: some View {
+        HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                editorToolbar
+                previewArea
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                filmStrip
+            }
+            .frame(maxWidth: .infinity)
+
+            VStack(spacing: 0) {
+                if isCropping {
+                    cropControls
+                } else {
+                    tabBar
+                    tabContent
+                }
+            }
+            .frame(width: 300)
+            .background(Color.white.opacity(0.03))
+        }
+    }
+
+    private var panelHeight: CGFloat {
+        switch selectedTab {
+        case .preset: return 130
+        case .curve, .hsl: return 190
+        case .liquify, .heal: return 150
+        default: return 176
+        }
+    }
+
+    // MARK: Toolbar
 
     private var editorToolbar: some View {
-        HStack(spacing: 14) {
-            toolbarIcon("arrow.uturn.backward", enabled: !undoStack.isEmpty) { undo() }
-            toolbarIcon("arrow.uturn.forward", enabled: !redoStack.isEmpty) { redo() }
-            toolbarIcon("arrow.counterclockwise", enabled: !adjustments.isIdentity) {
-                pushUndo()
-                adjustments = .identity
-                flash("已重置全部效果")
+        HStack(spacing: 12) {
+            toolIcon("arrow.uturn.backward", enabled: !undoStack.isEmpty) { undo() }
+            toolIcon("arrow.uturn.forward", enabled: !redoStack.isEmpty) { redo() }
+            toolIcon("arrow.counterclockwise", enabled: !adjustments.isIdentity) {
+                pushUndo(); adjustments = .identity; flash("已重置")
             }
-
             Spacer()
-
             Button {
-                // 按住对比在下面；这里是切换对比
                 isComparing.toggle()
             } label: {
                 Image(systemName: isComparing ? "photo" : "rectangle.on.rectangle")
-                    .font(.body.weight(.semibold))
                     .foregroundStyle(isComparing ? Color.orange : .white.opacity(0.9))
-                    .frame(width: 36, height: 36)
+                    .frame(width: 32, height: 32)
             }
             .simultaneousGesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { _ in isComparing = true }
                     .onEnded { _ in isComparing = false }
             )
-
             Menu {
                 Button("导出修图 JPEG 到相册") { exportToAlbum() }
                 Button("分享修图 JPEG") { exportAndShare() }
-                Button("同步到其它照片…") { showSyncConfirm = true }
-                Button("存为预设…") {
-                    presetName = "我的预设"
-                    showSavePreset = true
+                if currentPhoto.isRAW {
+                    ShareLink("分享 ARW 原文件", item: currentPhoto.fileURL)
                 }
+                Button("同步到其它照片…") { showSyncConfirm = true }
+                Button("存为预设…") { presetName = "我的预设"; showSavePreset = true }
             } label: {
                 Image(systemName: "ellipsis.circle")
-                    .font(.body.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.9))
-                    .frame(width: 36, height: 36)
+                    .frame(width: 32, height: 32)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
-        .background(.black.opacity(0.35))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
     }
 
-    private func toolbarIcon(_ name: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+    private func toolIcon(_ name: String, enabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: name)
                 .font(.body.weight(.semibold))
-                .foregroundStyle(enabled ? .white.opacity(0.9) : .white.opacity(0.25))
-                .frame(width: 36, height: 36)
+                .foregroundStyle(enabled ? .white.opacity(0.9) : .white.opacity(0.22))
+                .frame(width: 32, height: 32)
         }
         .disabled(!enabled)
     }
 
-    // MARK: - Preview
+    // MARK: Preview
 
     private var previewArea: some View {
         GeometryReader { geo in
@@ -182,341 +239,542 @@ struct PhotoEditorView: View {
                         .resizable()
                         .interpolation(.high)
                         .frame(width: fit.width, height: fit.height)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .gesture(
-                            DragGesture(minimumDistance: 0)
-                                .onChanged { _ in isComparing = true }
-                                .onEnded { _ in isComparing = false }
-                        )
+                        .gesture(previewGesture(in: fit, container: geo.size))
                 } else {
                     ProgressView().tint(.white)
                 }
-
                 if isComparing {
-                    VStack {
-                        Text("原图")
-                            .font(.caption2.weight(.semibold))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(.black.opacity(0.55), in: Capsule())
-                            .padding(10)
-                        Spacer()
-                    }
+                    Text("原图")
+                        .font(.caption2.weight(.semibold))
+                        .padding(6)
+                        .background(.black.opacity(0.55), in: Capsule())
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .padding(8)
+                }
+                if selectedTab == .beauty && faceChecked && face == nil {
+                    Text("未检测到人脸，美颜不会生效")
+                        .font(.caption2)
+                        .padding(6)
+                        .background(.black.opacity(0.6), in: Capsule())
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .padding(10)
+                }
+                if isRendering {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(.white)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                        .padding(10)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
-        .padding(.horizontal, 8)
     }
 
-    // MARK: - Tabs
+    private func previewGesture(in fit: CGSize, container: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                if selectedTab == .liquify || selectedTab == .heal {
+                    let p = normalizedPoint(value.location, fit: fit, container: container)
+                    if selectedTab == .liquify {
+                        currentStrokePoints.append(CodablePoint(p))
+                    }
+                } else {
+                    isComparing = true
+                }
+            }
+            .onEnded { value in
+                if selectedTab == .liquify {
+                    finishLiquifyStroke()
+                } else if selectedTab == .heal {
+                    let p = normalizedPoint(value.location, fit: fit, container: container)
+                    pushUndo()
+                    var next = adjustments
+                    next.healStrokes.append(HealStroke(center: CodablePoint(p), radius: brushRadius))
+                    adjustments = next
+                } else {
+                    isComparing = false
+                }
+            }
+    }
+
+    private func normalizedPoint(_ loc: CGPoint, fit: CGSize, container: CGSize) -> CGPoint {
+        let origin = CGPoint(x: (container.width - fit.width) / 2, y: (container.height - fit.height) / 2)
+        let x = (loc.x - origin.x) / max(fit.width, 1)
+        let y = (loc.y - origin.y) / max(fit.height, 1)
+        return CGPoint(x: min(max(x, 0), 1), y: min(max(y, 0), 1))
+    }
+
+    private func finishLiquifyStroke() {
+        guard currentStrokePoints.count >= 1 else { return }
+        pushUndo()
+        var next = adjustments
+        next.liquifyStrokes.append(LiquifyStroke(mode: liquifyMode, points: currentStrokePoints, radius: brushRadius, strength: brushStrength))
+        adjustments = next
+        currentStrokePoints = []
+    }
+
+    // MARK: Film strip
+
+    private var filmStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(studio.photos) { p in
+                    Button {
+                        // 切图前保存当前
+                        studio.saveAdjustments(adjustments, for: currentPhoto)
+                        currentPhotoID = p.id
+                    } label: {
+                        ZStack {
+                            if let thumb = studio.displayThumbnail(for: p) {
+                                Image(uiImage: thumb).resizable().scaledToFill()
+                            } else {
+                                Color.white.opacity(0.08)
+                            }
+                        }
+                        .frame(width: 48, height: 48)
+                        .clipShape(RoundedRectangle(cornerRadius: 3))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 3)
+                                .strokeBorder(p.id == currentPhotoID ? Color.white : Color.clear, lineWidth: 1.5)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+        }
+        .frame(height: 52)
+        .padding(.vertical, 4)
+    }
+
+    // MARK: Tabs
 
     private var tabBar: some View {
-        HStack(spacing: 0) {
-            ForEach(EditorTab.allCases) { tab in
-                Button {
-                    selectedTab = tab
-                } label: {
-                    VStack(spacing: 4) {
-                        Image(systemName: tab.icon)
-                        Text(tab.title)
-                            .font(.caption2.weight(.medium))
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(EditorTab.allCases) { tab in
+                    Button {
+                        selectedTab = tab
+                    } label: {
+                        VStack(spacing: 2) {
+                            Image(systemName: tab.icon).font(.caption)
+                            Text(tab.title).font(.system(size: 9, weight: .medium))
+                        }
+                        .foregroundStyle(selectedTab == tab ? Color.white : Color.white.opacity(0.35))
+                        .frame(width: 52)
+                        .padding(.vertical, 6)
                     }
-                    .foregroundStyle(selectedTab == tab ? Color.white : Color.white.opacity(0.4))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
+            .padding(.horizontal, 8)
         }
-        .background(Color.white.opacity(0.05))
+        .background(Color.white.opacity(0.04))
     }
 
     @ViewBuilder
     private var tabContent: some View {
         switch selectedTab {
         case .color:
-            colorSliders
+            colorPanel
+        case .curve:
+            curvePanel
+        case .hsl:
+            hslPanel
         case .compose:
             composePanel
+        case .beauty:
+            beautyPanel
+        case .liquify:
+            liquifyPanel
+        case .heal:
+            healPanel
         case .preset:
             presetPanel
         }
     }
 
-    private var colorSliders: some View {
-        ScrollView {
-            VStack(spacing: 10) {
-                editSlider("曝光", value: binding(\.exposure, range: -2...2), range: -2...2)
-                editSlider("对比度", value: binding(\.contrast, range: -1...1), range: -1...1)
-                editSlider("高光", value: binding(\.highlights, range: -1...1), range: -1...1)
-                editSlider("阴影", value: binding(\.shadows, range: -1...1), range: -1...1)
-                editSlider("饱和度", value: binding(\.saturation, range: -1...1), range: -1...1)
-                editSlider("色温", value: binding(\.temperature, range: -1...1), range: -1...1)
-                editSlider("色调", value: binding(\.tint, range: -1...1), range: -1...1)
-                editSlider("锐度", value: binding(\.sharpness, range: 0...1), range: 0...1, bipolar: false)
+    private var colorPanel: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                ForEach(ColorSub.allCases) { sub in
+                    Button(sub.title) { colorSub = sub }
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(colorSub == sub ? .white : .white.opacity(0.35))
+                }
+                Spacer()
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 12)
+            .padding(.top, 6)
+
+            ScrollView {
+                VStack(spacing: 8) {
+                    switch colorSub {
+                    case .basic:
+                        editSlider("曝光", value: binding(\.exposure, -2...2), range: -2...2)
+                        editSlider("对比度", value: binding(\.contrast, -1...1), range: -1...1)
+                        editSlider("高光", value: binding(\.highlights, -1...1), range: -1...1)
+                        editSlider("阴影", value: binding(\.shadows, -1...1), range: -1...1)
+                        editSlider("白色", value: binding(\.whites, -1...1), range: -1...1)
+                        editSlider("黑色", value: binding(\.blacks, -1...1), range: -1...1)
+                    case .presence:
+                        editSlider("色温", value: binding(\.temperature, -1...1), range: -1...1)
+                        editSlider("色调", value: binding(\.tint, -1...1), range: -1...1)
+                        editSlider("自然饱和度", value: binding(\.vibrance, -1...1), range: -1...1)
+                        editSlider("饱和度", value: binding(\.saturation, -1...1), range: -1...1)
+                        editSlider("清晰度", value: binding(\.clarity, -1...1), range: -1...1)
+                        editSlider("锐化", value: binding(\.sharpness, 0...1), range: 0...1, bipolar: false)
+                        editSlider("降噪", value: binding(\.noiseReduction, 0...1), range: 0...1, bipolar: false)
+                        editSlider("暗角", value: binding(\.vignette, 0...1), range: 0...1, bipolar: false)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+            }
         }
+    }
+
+    private var curvePanel: some View {
+        VStack(spacing: 8) {
+            Text("RGB 曲线（拖动节点）")
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.45))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+            CurveEditor(values: Binding(
+                get: { adjustments.curveMaster },
+                set: { newValue in
+                    if !sliderUndoPushed { pushUndo(); sliderUndoPushed = true }
+                    adjustments.curveMaster = newValue
+                }
+            ))
+            .frame(height: 120)
+            .padding(.horizontal, 12)
+            .onDisappear { sliderUndoPushed = false }
+        }
+        .padding(.top, 8)
+    }
+
+    private var hslPanel: some View {
+        VStack(spacing: 6) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack {
+                    ForEach(HSLBand.allCases) { band in
+                        Button(band.title) { hslBand = band }
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(hslBand == band ? Color.white.opacity(0.2) : Color.white.opacity(0.06)))
+                            .foregroundStyle(.white)
+                    }
+                }
+                .padding(.horizontal, 12)
+            }
+            let idx = hslBand.rawValue
+            editSlider("色相", value: hslBinding(\.hslHue, index: idx), range: -1...1)
+            editSlider("饱和度", value: hslBinding(\.hslSat, index: idx), range: -1...1)
+            editSlider("明度", value: hslBinding(\.hslLum, index: idx), range: -1...1)
+                .padding(.horizontal, 12)
+        }
+        .padding(.top, 6)
     }
 
     private var composePanel: some View {
-        VStack(spacing: 14) {
-            HStack(spacing: 12) {
-                composeButton("左转 90°", systemImage: "rotate.left") {
-                    pushUndo()
-                    var next = adjustments
-                    next.rotateLeft()
-                    adjustments = next
+        VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                composeBtn("左转", "rotate.left") { pushUndo(); var n = adjustments; n.rotateLeft(); adjustments = n }
+                composeBtn("右转", "rotate.right") { pushUndo(); var n = adjustments; n.rotateRight(); adjustments = n }
+                composeBtn("翻转", "arrow.left.and.right.righttriangle.left.righttriangle.right") {
+                    pushUndo(); adjustments.flipHorizontal.toggle()
                 }
-                composeButton("右转 90°", systemImage: "rotate.right") {
-                    pushUndo()
-                    var next = adjustments
-                    next.rotateRight()
-                    adjustments = next
-                }
-                composeButton(adjustments.cropRect == nil ? "裁剪" : "改裁剪", systemImage: "crop") {
-                    beginCrop()
-                }
+                composeBtn(adjustments.cropRect == nil ? "裁剪" : "改裁剪", "crop") { beginCrop() }
             }
-            .padding(.horizontal, 16)
-
+            .padding(.horizontal, 12)
+            editSlider("拉直", value: binding(\.straightenDegrees, -45...45), range: -45...45)
+                .padding(.horizontal, 12)
             if adjustments.cropRect != nil {
                 Button("清除裁剪") {
-                    pushUndo()
-                    adjustments.cropRect = nil
+                    pushUndo(); adjustments.cropRect = nil
                 }
-                .font(.footnote)
+                .font(.caption)
                 .foregroundStyle(.orange)
             }
-
-            Text("裁剪支持自由与 1:1 / 3:2 / 4:3 / 16:9")
-                .font(.caption2)
-                .foregroundStyle(.white.opacity(0.35))
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .padding(.top, 12)
-    }
-
-    private var presetPanel: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    presetChip(title: "原图", selected: adjustments.isIdentity && adjustments.cropRect == nil) {
-                        pushUndo()
-                        adjustments = .identity
-                    }
-                    ForEach(controller.presets) { preset in
-                        presetChip(title: preset.name, selected: false) {
-                            pushUndo()
-                            var next = preset.adjustments
-                            // 预设默认不带构图，保留当前旋转/裁剪
-                            next.rotationQuarterTurns = adjustments.rotationQuarterTurns
-                            next.cropRect = adjustments.cropRect
-                            adjustments = next
-                        }
-                        .contextMenu {
-                            if !preset.isBuiltIn {
-                                Button("删除预设", role: .destructive) {
-                                    controller.deleteUserPreset(preset)
-                                }
-                            }
-                        }
-                    }
-                }
-                .padding(.horizontal, 16)
-            }
-
-            Text("长按可删除自定义预设。内置预设不含 AI 人像 / 液化 / 衣物。")
-                .font(.caption2)
-                .foregroundStyle(.white.opacity(0.35))
-                .padding(.horizontal, 16)
         }
         .padding(.top, 10)
     }
 
-    private var cropControls: some View {
-        VStack(spacing: 12) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(CropAspectPreset.allCases) { aspect in
-                        Button {
-                            cropAspect = aspect
-                            draftCrop = centeredCrop(aspect: aspect.ratio)
-                        } label: {
-                            Text(aspect.title)
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(
-                                    Capsule().fill(cropAspect == aspect ? Color.white.opacity(0.2) : Color.white.opacity(0.06))
-                                )
-                                .foregroundStyle(.white)
+    private var beautyPanel: some View {
+        VStack(spacing: 8) {
+            if faceChecked && face == nil {
+                Text("未检测到人脸。磨皮 / 美白 / 瘦脸 / 大眼不会改图。")
+                    .font(.caption2)
+                    .foregroundStyle(.orange.opacity(0.9))
+                    .padding(.horizontal, 12)
+            } else {
+                Text("本机 Vision 美颜（非云端 AI 精修）")
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.35))
+                    .padding(.horizontal, 12)
+            }
+            editSlider("磨皮", value: binding(\.beautySmooth, 0...1), range: 0...1, bipolar: false)
+            editSlider("美白", value: binding(\.beautyWhiten, 0...1), range: 0...1, bipolar: false)
+            editSlider("瘦脸", value: binding(\.beautySlimFace, 0...1), range: 0...1, bipolar: false)
+            editSlider("大眼", value: binding(\.beautyBigEye, 0...1), range: 0...1, bipolar: false)
+                .padding(.horizontal, 12)
+        }
+        .padding(.top, 8)
+    }
+
+    private var liquifyPanel: some View {
+        VStack(spacing: 8) {
+            HStack {
+                ForEach([LiquifyMode.push, .shrink, .expand], id: \.self) { mode in
+                    Button(modeTitle(mode)) { liquifyMode = mode }
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(liquifyMode == mode ? Color.white.opacity(0.2) : Color.white.opacity(0.06)))
+                        .foregroundStyle(.white)
+                }
+                Spacer()
+                Button("清除") {
+                    pushUndo(); adjustments.liquifyStrokes = []
+                }
+                .font(.caption2)
+                .foregroundStyle(.orange)
+            }
+            .padding(.horizontal, 12)
+            Text("在预览上拖动笔刷")
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.35))
+            editSlider("半径", value: $brushRadius, range: 0.03...0.2, bipolar: false)
+            editSlider("强度", value: $brushStrength, range: 0.1...1, bipolar: false)
+                .padding(.horizontal, 12)
+        }
+        .padding(.top, 8)
+    }
+
+    private var healPanel: some View {
+        VStack(spacing: 8) {
+            Text("点按预览中的污点进行修复")
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.35))
+            editSlider("半径", value: $brushRadius, range: 0.02...0.15, bipolar: false)
+                .padding(.horizontal, 12)
+            Button("清除修复") {
+                pushUndo(); adjustments.healStrokes = []
+            }
+            .font(.caption)
+            .foregroundStyle(.orange)
+        }
+        .padding(.top, 10)
+    }
+
+    private var presetPanel: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                presetChip("原图") {
+                    pushUndo(); adjustments = .identity
+                }
+                ForEach(studio.presets) { preset in
+                    presetChip(preset.name) {
+                        pushUndo()
+                        var next = preset.adjustments
+                        next.rotationQuarterTurns = adjustments.rotationQuarterTurns
+                        next.flipHorizontal = adjustments.flipHorizontal
+                        next.straightenDegrees = adjustments.straightenDegrees
+                        next.cropRect = adjustments.cropRect
+                        next.liquifyStrokes = adjustments.liquifyStrokes
+                        next.healStrokes = adjustments.healStrokes
+                        adjustments = next
+                    }
+                    .contextMenu {
+                        if !preset.isBuiltIn {
+                            Button("删除预设", role: .destructive) { studio.deleteUserPreset(preset) }
                         }
-                        .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 16)
             }
+            .padding(.horizontal, 12)
+            .padding(.top, 12)
+        }
+    }
 
-            CropOverlay(crop: $draftCrop, aspect: cropAspect.ratio)
-                .frame(height: 220)
-                .padding(.horizontal, 16)
-
-            HStack(spacing: 12) {
-                Button("取消裁剪") {
-                    isCropping = false
+    private var cropControls: some View {
+        VStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack {
+                    ForEach(CropAspectPreset.allCases) { aspect in
+                        Button(aspect.title) {
+                            cropAspect = aspect
+                            draftCrop = centeredCrop(aspect: aspect.ratio)
+                        }
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(cropAspect == aspect ? Color.white.opacity(0.2) : Color.white.opacity(0.06)))
+                        .foregroundStyle(.white)
+                    }
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
-                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-                Button("应用裁剪") {
+                .padding(.horizontal, 12)
+            }
+            CropOverlay(crop: $draftCrop, aspect: cropAspect.ratio)
+                .frame(height: isLandscape ? 180 : 200)
+                .padding(.horizontal, 12)
+            HStack {
+                Button("取消") { isCropping = false }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                Button("应用") {
                     pushUndo()
                     adjustments.cropRect = CodableRect(draftCrop).clamped()
                     isCropping = false
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
-                .background(Color.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.vertical, 10)
+                .background(Color.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
             }
             .foregroundStyle(.white)
-            .padding(.horizontal, 16)
-            .padding(.bottom, 8)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 6)
         }
-        .background(Color.black.opacity(0.9))
     }
 
-    // MARK: - Helpers UI
+    // MARK: Controls helpers
 
-    private func editSlider(
-        _ title: String,
-        value: Binding<Double>,
-        range: ClosedRange<Double>,
-        bipolar: Bool = true
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+    private func editSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, bipolar: Bool = true) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
             HStack {
-                Text(title)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.75))
+                Text(title).font(.caption2.weight(.medium)).foregroundStyle(.white.opacity(0.7))
                 Spacer()
-                Text(displayValue(value.wrappedValue, bipolar: bipolar))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.45))
+                Text(bipolar ? String(format: "%+.2f", value.wrappedValue) : String(format: "%.2f", value.wrappedValue))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.4))
             }
             Slider(value: value, in: range, onEditingChanged: { editing in
-                if !editing {
-                    sliderUndoPushed = false
-                }
+                if !editing { sliderUndoPushed = false }
             })
             .tint(.white.opacity(0.85))
         }
     }
 
-    private func composeButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 6) {
-                Image(systemName: systemImage)
-                Text(title)
-                    .font(.caption2.weight(.medium))
-            }
-            .foregroundStyle(.white.opacity(0.9))
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 14)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.white.opacity(0.08))
-            )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func presetChip(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 18)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(selected ? Color.white.opacity(0.22) : Color.white.opacity(0.08))
-                )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func binding(_ keyPath: WritableKeyPath<PhotoEditAdjustments, Double>, range: ClosedRange<Double>) -> Binding<Double> {
+    private func binding(_ keyPath: WritableKeyPath<PhotoEditAdjustments, Double>, _ range: ClosedRange<Double>) -> Binding<Double> {
         Binding(
             get: { adjustments[keyPath: keyPath] },
             set: { newValue in
                 let clamped = min(max(newValue, range.lowerBound), range.upperBound)
                 if abs(adjustments[keyPath: keyPath] - clamped) < 0.0001 { return }
-                if !sliderUndoPushed {
-                    pushUndo()
-                    sliderUndoPushed = true
-                }
+                if !sliderUndoPushed { pushUndo(); sliderUndoPushed = true }
                 adjustments[keyPath: keyPath] = clamped
             }
         )
     }
 
-    private func displayValue(_ value: Double, bipolar: Bool) -> String {
-        if bipolar {
-            return String(format: "%+.2f", value)
+    private func hslBinding(_ keyPath: WritableKeyPath<PhotoEditAdjustments, [Double]>, index: Int) -> Binding<Double> {
+        Binding(
+            get: {
+                let arr = adjustments[keyPath: keyPath]
+                return index < arr.count ? arr[index] : 0
+            },
+            set: { newValue in
+                if !sliderUndoPushed { pushUndo(); sliderUndoPushed = true }
+                var arr = adjustments[keyPath: keyPath]
+                while arr.count < 8 { arr.append(0) }
+                arr[index] = min(max(newValue, -1), 1)
+                adjustments[keyPath: keyPath] = arr
+            }
+        )
+    }
+
+    private func composeBtn(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon).font(.caption)
+                Text(title).font(.system(size: 9))
+            }
+            .foregroundStyle(.white.opacity(0.9))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.07)))
         }
-        return String(format: "%.2f", value)
+        .buttonStyle(.plain)
+    }
+
+    private func presetChip(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 16)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.08)))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func modeTitle(_ mode: LiquifyMode) -> String {
+        switch mode {
+        case .push: return "推"
+        case .shrink: return "缩"
+        case .expand: return "胀"
+        }
     }
 
     private func fitted(_ imageSize: CGSize, in container: CGSize) -> CGSize {
-        let iw = max(imageSize.width, 1)
-        let ih = max(imageSize.height, 1)
-        let scale = min(container.width / iw, container.height / ih)
-        return CGSize(width: iw * scale, height: ih * scale)
+        let scale = min(container.width / max(imageSize.width, 1), container.height / max(imageSize.height, 1))
+        return CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
     }
 
-    // MARK: - Logic
+    // MARK: Logic
 
     private func loadBase() {
-        guard let image = photo.loadImage() else {
-            flash("无法打开原图")
-            return
-        }
-        fullImage = image
-        // 降采样底图做预览
-        let longest = max(image.size.width, image.size.height)
-        if longest > previewMaxPixels {
-            let scale = previewMaxPixels / longest
-            let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-            let renderer = UIGraphicsImageRenderer(size: size)
-            basePreview = renderer.image { _ in
-                image.draw(in: CGRect(origin: .zero, size: size))
-            }
+        face = nil
+        faceChecked = false
+        previewImage = nil
+        basePreview = nil
+        let p = currentPhoto
+        // 预览代理图：ImageIO / RAW decoder @ 1280, scale 1
+        if let preview = p.loadImage(maxPixelSize: previewMaxPixels) {
+            basePreview = preview
+            fullImage = p.isRAW ? preview : (p.loadImage(maxPixelSize: 6000) ?? preview)
+            face = FaceDetector.primaryFace(in: preview)
+            faceChecked = true
+            schedulePreview(adjustments)
         } else {
-            basePreview = image
+            flash("无法打开图片")
         }
-        schedulePreview(adjustments)
     }
 
     private func schedulePreview(_ value: PhotoEditAdjustments) {
-        renderTask?.cancel()
-        renderTask = Task.detached(priority: .userInitiated) {
-            guard let base = await MainActor.run(body: { basePreview }) else { return }
-            let rendered = PhotoEditEngine.render(image: base, adjustments: value, maxPixelSize: nil)
+        pendingAdjustments = value
+        guard !isRendering else { return }
+        isRendering = true
+        let toRender = value
+        pendingAdjustments = nil
+        let base = basePreview
+        let faceObs = face
+        Task.detached(priority: .userInitiated) {
+            let rendered: UIImage?
+            if let base {
+                rendered = PhotoEditEngine.render(image: base, adjustments: toRender, maxPixelSize: nil, faceObservation: faceObs)
+            } else {
+                rendered = nil
+            }
             await MainActor.run {
-                guard !Task.isCancelled else { return }
                 previewImage = rendered ?? base
+                isRendering = false
+                if let pending = pendingAdjustments {
+                    schedulePreview(pending)
+                }
             }
         }
     }
 
     private func pushUndo() {
         undoStack.append(adjustments)
-        if undoStack.count > 40 {
-            undoStack.removeFirst(undoStack.count - 40)
-        }
+        if undoStack.count > 50 { undoStack.removeFirst(undoStack.count - 50) }
         redoStack.removeAll()
     }
 
@@ -533,13 +791,8 @@ struct PhotoEditorView: View {
     }
 
     private func beginCrop() {
-        if let existing = adjustments.cropRect?.cgRect {
-            draftCrop = existing
-            cropAspect = .free
-        } else {
-            cropAspect = .free
-            draftCrop = CGRect(x: 0.08, y: 0.08, width: 0.84, height: 0.84)
-        }
+        draftCrop = adjustments.cropRect?.cgRect ?? CGRect(x: 0.08, y: 0.08, width: 0.84, height: 0.84)
+        cropAspect = .free
         isCropping = true
     }
 
@@ -547,7 +800,6 @@ struct PhotoEditorView: View {
         guard let aspect, aspect > 0 else {
             return CGRect(x: 0.08, y: 0.08, width: 0.84, height: 0.84)
         }
-        // 在归一化 1×1 画布中居中放入目标比例
         if aspect >= 1 {
             let height = min(0.9, 0.9 / aspect)
             let width = height * aspect
@@ -560,40 +812,36 @@ struct PhotoEditorView: View {
     }
 
     private func commitAndDismiss() {
-        controller.saveAdjustments(adjustments, for: photo)
+        studio.saveAdjustments(adjustments, for: currentPhoto)
         dismiss()
     }
 
     private func saveCurrentAsPreset() {
         let name = presetName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
-        // 预设只存色彩，构图按张处理更稳妥；仍允许把色彩参数存进去
-        var colorOnly = adjustments
-        colorOnly.rotationQuarterTurns = 0
-        colorOnly.cropRect = nil
-        controller.saveUserPreset(name: name, adjustments: colorOnly)
+        studio.saveUserPreset(name: name, adjustments: adjustments)
         flash("已保存预设「\(name)」")
     }
 
     private func exportToAlbum() {
         guard let full = fullImage,
-              let data = PhotoEditEngine.exportJPEG(image: full, adjustments: adjustments) else {
+              let data = PhotoEditEngine.exportJPEG(image: full, adjustments: adjustments, faceObservation: face) else {
             flash("导出失败")
             return
         }
         Task {
-            let message = await controller.saveEditedJPEGToAlbum(data: data, suggestedName: photo.fileName)
+            let message = await studio.saveEditedJPEGToAlbum(data: data, suggestedName: currentPhoto.fileName)
             flash(message)
         }
     }
 
     private func exportAndShare() {
         guard let full = fullImage,
-              let data = PhotoEditEngine.exportJPEG(image: full, adjustments: adjustments) else {
+              let data = PhotoEditEngine.exportJPEG(image: full, adjustments: adjustments, faceObservation: face) else {
             flash("导出失败")
             return
         }
-        let stem = (photo.fileName as NSString).deletingPathExtension
+        let stem = (currentPhoto.fileName as NSString).deletingPathExtension
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(stem)-edited.jpg")
         do {
             try data.write(to: url, options: .atomic)
@@ -608,42 +856,93 @@ struct PhotoEditorView: View {
         withAnimation { toast = message }
         Task {
             try? await Task.sleep(nanoseconds: 2_000_000_000)
-            withAnimation {
-                if toast == message { toast = nil }
-            }
+            withAnimation { if toast == message { toast = nil } }
         }
     }
 }
 
 private enum EditorTab: String, CaseIterable, Identifiable {
-    case color
-    case compose
-    case preset
-
+    case color, curve, hsl, compose, beauty, liquify, heal, preset
     var id: String { rawValue }
-
     var title: String {
         switch self {
         case .color: return "色彩"
+        case .curve: return "曲线"
+        case .hsl: return "HSL"
         case .compose: return "构图"
+        case .beauty: return "美颜"
+        case .liquify: return "液化"
+        case .heal: return "修复"
         case .preset: return "预设"
         }
     }
-
     var icon: String {
         switch self {
         case .color: return "slider.horizontal.3"
+        case .curve: return "point.topleft.down.to.point.bottomright.curvepath"
+        case .hsl: return "paintpalette"
         case .compose: return "crop.rotate"
+        case .beauty: return "face.smiling"
+        case .liquify: return "hand.draw"
+        case .heal: return "bandage"
         case .preset: return "square.stack.3d.up"
         }
     }
 }
 
-/// 简易归一化裁剪框：拖动四角与中心。
+private enum ColorSub: String, CaseIterable, Identifiable {
+    case basic, presence
+    var id: String { rawValue }
+    var title: String { self == .basic ? "影调" : "风格" }
+}
+
+private struct CurveEditor: View {
+    @Binding var values: [Double]
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.04))
+                Path { path in
+                    let pts = points(in: geo.size)
+                    guard let first = pts.first else { return }
+                    path.move(to: first)
+                    for p in pts.dropFirst() { path.addLine(to: p) }
+                }
+                .stroke(Color.white.opacity(0.85), lineWidth: 1.5)
+
+                ForEach(0..<5, id: \.self) { i in
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: 12, height: 12)
+                        .position(points(in: geo.size)[i])
+                        .gesture(
+                            DragGesture()
+                                .onChanged { value in
+                                    var v = values
+                                    while v.count < 5 { v.append(Double(v.count) * 0.25) }
+                                    let y = 1 - value.location.y / max(geo.size.height, 1)
+                                    v[i] = min(max(y, 0), 1)
+                                    values = v
+                                }
+                        )
+                }
+            }
+        }
+    }
+
+    private func points(in size: CGSize) -> [CGPoint] {
+        let xs: [CGFloat] = [0, 0.25, 0.5, 0.75, 1]
+        return (0..<5).map { i in
+            let yv = i < values.count ? values[i] : Double(xs[i])
+            return CGPoint(x: xs[i] * size.width, y: (1 - CGFloat(yv)) * size.height)
+        }
+    }
+}
+
 private struct CropOverlay: View {
     @Binding var crop: CGRect
     var aspect: CGFloat?
-
     @State private var dragStartCrop: CGRect?
 
     var body: some View {
@@ -654,116 +953,32 @@ private struct CropOverlay: View {
                 width: crop.size.width * geo.size.width,
                 height: crop.size.height * geo.size.height
             )
-
             ZStack {
-                Color.white.opacity(0.06)
-                    .overlay(
-                        Rectangle()
-                            .fill(Color.black.opacity(0.45))
-                            .mask(
-                                ZStack {
-                                    Rectangle().fill(Color.white)
-                                    Rectangle()
-                                        .frame(width: rect.width, height: rect.height)
-                                        .position(x: rect.midX, y: rect.midY)
-                                        .blendMode(.destinationOut)
-                                }
-                                .compositingGroup()
-                            )
-                    )
-
-                RoundedRectangle(cornerRadius: 2)
-                    .strokeBorder(Color.white, lineWidth: 1.5)
+                Color.black.opacity(0.45)
+                Rectangle()
+                    .fill(Color.clear)
                     .frame(width: rect.width, height: rect.height)
+                    .position(x: rect.midX, y: rect.midY)
+                    .overlay(Rectangle().strokeBorder(Color.white, lineWidth: 1))
                     .position(x: rect.midX, y: rect.midY)
                     .gesture(
                         DragGesture()
                             .onChanged { value in
                                 if dragStartCrop == nil { dragStartCrop = crop }
                                 guard let start = dragStartCrop else { return }
-                                move(by: value.translation, in: geo.size, startNormalized: start)
+                                var next = start
+                                next.origin.x += value.translation.width / geo.size.width
+                                next.origin.y += value.translation.height / geo.size.height
+                                crop = clamp(next)
                             }
                             .onEnded { _ in dragStartCrop = nil }
                     )
-
-                ForEach(CropHandle.allCases) { handle in
-                    Circle()
-                        .fill(Color.white)
-                        .frame(width: 16, height: 16)
-                        .position(handle.position(in: rect))
-                        .gesture(
-                            DragGesture()
-                                .onChanged { value in
-                                    if dragStartCrop == nil { dragStartCrop = crop }
-                                    guard let start = dragStartCrop else { return }
-                                    resize(handle: handle, translation: value.translation, in: geo.size, startNormalized: start)
-                                }
-                                .onEnded { _ in dragStartCrop = nil }
-                        )
-                }
-            }
-            .onAppear {
-                if let aspect {
-                    crop = enforce(aspect: aspect, crop: crop)
-                }
             }
             .onChange(of: aspect) { _, newAspect in
-                if let newAspect {
-                    crop = enforce(aspect: newAspect, crop: crop)
-                }
+                if let newAspect { crop = enforce(aspect: newAspect, crop: crop) }
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
-
-    private func move(by translation: CGSize, in size: CGSize, startNormalized: CGRect) {
-        var next = startNormalized
-        next.origin.x += translation.width / size.width
-        next.origin.y += translation.height / size.height
-        if let aspect {
-            next = enforce(aspect: aspect, crop: next)
-        }
-        crop = clamp(next)
-    }
-
-    private func resize(handle: CropHandle, translation: CGSize, in size: CGSize, startNormalized: CGRect) {
-        let start = CGRect(
-            x: startNormalized.origin.x * size.width,
-            y: startNormalized.origin.y * size.height,
-            width: startNormalized.size.width * size.width,
-            height: startNormalized.size.height * size.height
-        )
-        var r = start
-        let dx = translation.width
-        let dy = translation.height
-        switch handle {
-        case .topLeft:
-            r.origin.x += dx
-            r.origin.y += dy
-            r.size.width -= dx
-            r.size.height -= dy
-        case .topRight:
-            r.origin.y += dy
-            r.size.width += dx
-            r.size.height -= dy
-        case .bottomLeft:
-            r.origin.x += dx
-            r.size.width -= dx
-            r.size.height += dy
-        case .bottomRight:
-            r.size.width += dx
-            r.size.height += dy
-        }
-        var normalized = CGRect(
-            x: r.origin.x / size.width,
-            y: r.origin.y / size.height,
-            width: r.size.width / size.width,
-            height: r.size.height / size.height
-        )
-        if let aspect {
-            normalized = enforce(aspect: aspect, crop: normalized)
-        }
-        crop = clamp(normalized)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
     private func clamp(_ rect: CGRect) -> CGRect {
@@ -791,26 +1006,76 @@ private struct CropOverlay: View {
     }
 }
 
-private enum CropHandle: CaseIterable, Identifiable {
-    case topLeft, topRight, bottomLeft, bottomRight
-    var id: String { String(describing: self) }
-
-    func position(in rect: CGRect) -> CGPoint {
-        switch self {
-        case .topLeft: return CGPoint(x: rect.minX, y: rect.minY)
-        case .topRight: return CGPoint(x: rect.maxX, y: rect.minY)
-        case .bottomLeft: return CGPoint(x: rect.minX, y: rect.maxY)
-        case .bottomRight: return CGPoint(x: rect.maxX, y: rect.maxY)
-        }
-    }
-}
-
-private struct ActivityView: UIViewControllerRepresentable {
+struct ActivityView: UIViewControllerRepresentable {
     let activityItems: [Any]
-
     func makeUIViewController(context: Context) -> UIActivityViewController {
         UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
     }
-
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+struct NewPhotoEffectPolicyView: View {
+    @EnvironmentObject private var studio: StudioController
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(NewPhotoEffectPolicy.allCases) { policy in
+                        Button {
+                            studio.newPhotoEffectPolicy = policy
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(policy.title).foregroundStyle(.primary)
+                                    Text(subtitle(policy)).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if studio.newPhotoEffectPolicy == policy {
+                                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.orange)
+                                }
+                            }
+                        }
+                    }
+                } header: {
+                    Text("新照片")
+                } footer: {
+                    Text("影响联机 / 本机拍摄 / 导入的新照片。RAW 修图作用在解码预览，导出 JPEG，ARW 原文件保留。美颜为人像本机近似，非像素蛋糕云端 AI。")
+                }
+                if studio.newPhotoEffectPolicy == .preset {
+                    Section("选择预设") {
+                        ForEach(studio.presets) { preset in
+                            Button {
+                                studio.newPhotoEffectPresetID = preset.id
+                            } label: {
+                                HStack {
+                                    Text(preset.name)
+                                    Spacer()
+                                    if studio.newPhotoEffectPresetID == preset.id {
+                                        Image(systemName: "checkmark").foregroundStyle(.orange)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("新照片效果")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private func subtitle(_ policy: NewPhotoEffectPolicy) -> String {
+        switch policy {
+        case .none: return "保持原图"
+        case .last: return "套用上一张修图参数"
+        case .preset: return "套用指定预设"
+        }
+    }
 }

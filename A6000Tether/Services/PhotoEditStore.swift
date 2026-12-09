@@ -1,8 +1,8 @@
 import Foundation
 
-/// 编辑参数与预设的本地持久化。键用文件名，避免 CapturedPhoto.id 每次启动变化。
+/// 编辑参数与预设。按项目分目录，键用文件名。
 enum PhotoEditStore {
-    private static var editsDirectory: URL {
+    private static var legacyEditsDirectory: URL {
         let url = PhotoStore.documentsURL.appendingPathComponent("Edits", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
@@ -16,19 +16,32 @@ enum PhotoEditStore {
     private static let policyPresetKey = "newPhotoEffectPresetID"
     private static let lastAdjustmentsKey = "lastPhotoEditAdjustments"
 
-    // MARK: - Per-photo adjustments
-
-    static func loadAdjustments(forFileName fileName: String) -> PhotoEditAdjustments {
-        let url = editsDirectory.appendingPathComponent(stableKey(fileName) + ".json")
-        guard let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder().decode(PhotoEditAdjustments.self, from: data) else {
-            return .identity
+    private static func editsDirectory(projectID: UUID?) -> URL {
+        if let projectID {
+            return ProjectStore.editsDirectory(projectID: projectID)
         }
-        return decoded.clamped()
+        return legacyEditsDirectory
     }
 
-    static func saveAdjustments(_ adjustments: PhotoEditAdjustments, forFileName fileName: String) {
-        let url = editsDirectory.appendingPathComponent(stableKey(fileName) + ".json")
+    static func loadAdjustments(forFileName fileName: String, projectID: UUID? = nil) -> PhotoEditAdjustments {
+        let url = editsDirectory(projectID: projectID).appendingPathComponent(stableKey(fileName) + ".json")
+        if let data = try? Data(contentsOf: url),
+           let decoded = try? JSONDecoder().decode(PhotoEditAdjustments.self, from: data) {
+            return decoded.clamped()
+        }
+        // 兼容旧全局 Edits/
+        if projectID != nil {
+            let legacy = legacyEditsDirectory.appendingPathComponent(stableKey(fileName) + ".json")
+            if let data = try? Data(contentsOf: legacy),
+               let decoded = try? JSONDecoder().decode(PhotoEditAdjustments.self, from: data) {
+                return decoded.clamped()
+            }
+        }
+        return .identity
+    }
+
+    static func saveAdjustments(_ adjustments: PhotoEditAdjustments, forFileName fileName: String, projectID: UUID? = nil) {
+        let url = editsDirectory(projectID: projectID).appendingPathComponent(stableKey(fileName) + ".json")
         if adjustments.isIdentity {
             try? FileManager.default.removeItem(at: url)
             return
@@ -37,12 +50,10 @@ enum PhotoEditStore {
         try? data.write(to: url, options: .atomic)
     }
 
-    static func deleteAdjustments(forFileName fileName: String) {
-        let url = editsDirectory.appendingPathComponent(stableKey(fileName) + ".json")
+    static func deleteAdjustments(forFileName fileName: String, projectID: UUID? = nil) {
+        let url = editsDirectory(projectID: projectID).appendingPathComponent(stableKey(fileName) + ".json")
         try? FileManager.default.removeItem(at: url)
     }
-
-    // MARK: - Presets
 
     static func loadUserPresets() -> [EditPreset] {
         guard let data = try? Data(contentsOf: presetsURL),
@@ -62,16 +73,12 @@ enum PhotoEditStore {
         PhotoEditBuiltInPresets.all + loadUserPresets()
     }
 
-    // MARK: - New photo policy / last effect
-
     static var newPhotoEffectPolicy: NewPhotoEffectPolicy {
         get {
             let raw = UserDefaults.standard.string(forKey: policyKey) ?? NewPhotoEffectPolicy.none.rawValue
             return NewPhotoEffectPolicy(rawValue: raw) ?? .none
         }
-        set {
-            UserDefaults.standard.set(newValue.rawValue, forKey: policyKey)
-        }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: policyKey) }
     }
 
     static var newPhotoEffectPresetID: UUID? {
@@ -79,9 +86,7 @@ enum PhotoEditStore {
             guard let raw = UserDefaults.standard.string(forKey: policyPresetKey) else { return nil }
             return UUID(uuidString: raw)
         }
-        set {
-            UserDefaults.standard.set(newValue?.uuidString, forKey: policyPresetKey)
-        }
+        set { UserDefaults.standard.set(newValue?.uuidString, forKey: policyPresetKey) }
     }
 
     static var lastAdjustments: PhotoEditAdjustments {
@@ -103,13 +108,10 @@ enum PhotoEditStore {
         }
     }
 
-    /// 新联机照片按策略解析出要套用的效果。
     static func adjustmentsForIncomingPhoto() -> PhotoEditAdjustments {
         switch newPhotoEffectPolicy {
-        case .none:
-            return .identity
-        case .last:
-            return lastAdjustments
+        case .none: return .identity
+        case .last: return lastAdjustments
         case .preset:
             guard let id = newPhotoEffectPresetID,
                   let preset = allPresets().first(where: { $0.id == id }) else {
@@ -120,9 +122,6 @@ enum PhotoEditStore {
     }
 
     private static func stableKey(_ fileName: String) -> String {
-        let cleaned = fileName
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: ":", with: "_")
-        return cleaned
+        fileName.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")
     }
 }

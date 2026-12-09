@@ -1,16 +1,58 @@
 import Foundation
+import UIKit
+import CryptoKit
+
+enum PhotoStoreError: LocalizedError {
+    case undecodableImage
+    case invalidJPEG
+
+    var errorDescription: String? {
+        switch self {
+        case .undecodableImage:
+            return "收到的数据无法解码为图片，已丢弃"
+        case .invalidJPEG:
+            return "JPEG 数据不完整（缺少 SOI/EOI），已丢弃"
+        }
+    }
+}
 
 enum PhotoStore {
     static var documentsURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     }
 
+    static func sha256Hex(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 保存前：校验 JPEG 头尾，并用 UIImage 确认可解码；解不开就不入库。
     static func saveImageData(_ data: Data, preferredName: String?) throws -> CapturedPhoto {
+        var payload = ImagePayloadTrimmer.trimToImagePayload(data)
+
+        let isJPEG = payload.count >= 2 && payload[0] == 0xFF && payload[1] == 0xD8
+        if isJPEG {
+            guard let jpeg = ImagePayloadTrimmer.extractJPEG(payload) else {
+                throw PhotoStoreError.invalidJPEG
+            }
+            payload = jpeg
+            guard UIImage(data: payload) != nil else {
+                throw PhotoStoreError.undecodableImage
+            }
+        } else if payload.count >= 4,
+                  (payload[0] == 0x49 && payload[1] == 0x49) || (payload[0] == 0x4D && payload[1] == 0x4D) {
+            // ARW/TIFF：允许保存，预览可能为空
+        } else {
+            // 未知格式：若 UIImage 解得开当图，否则拒绝
+            guard UIImage(data: payload) != nil else {
+                throw PhotoStoreError.undecodableImage
+            }
+        }
+
         let ext: String
-        if data.count >= 2, data[0] == 0xFF, data[1] == 0xD8 {
+        if payload.count >= 2, payload[0] == 0xFF, payload[1] == 0xD8 {
             ext = "jpg"
-        } else if data.count >= 4,
-                  (data[0] == 0x49 && data[1] == 0x49) || (data[0] == 0x4D && data[1] == 0x4D) {
+        } else if payload.count >= 4,
+                  (payload[0] == 0x49 && payload[1] == 0x49) || (payload[0] == 0x4D && payload[1] == 0x4D) {
             ext = "arw"
         } else {
             ext = "bin"
@@ -38,12 +80,27 @@ enum PhotoStore {
             fileURL = documentsURL.appendingPathComponent("\(stem)-\(UUID().uuidString.prefix(6)).\(fileExt)")
         }
 
-        try data.write(to: fileURL, options: .atomic)
+        try payload.write(to: fileURL, options: .atomic)
+
+        var width: Int?
+        var height: Int?
+        if let image = UIImage(data: payload)?.normalizedUpOrientation() {
+            width = Int(image.size.width * image.scale)
+            height = Int(image.size.height * image.scale)
+        }
+
         return CapturedPhoto(
             fileURL: fileURL,
             fileName: fileURL.lastPathComponent,
-            byteCount: data.count
+            byteCount: payload.count,
+            pixelWidth: width,
+            pixelHeight: height,
+            contentHash: sha256Hex(payload)
         )
+    }
+
+    static func deletePhoto(_ photo: CapturedPhoto) {
+        try? FileManager.default.removeItem(at: photo.fileURL)
     }
 
     static func loadExistingPhotos() -> [CapturedPhoto] {
@@ -64,12 +121,31 @@ enum PhotoStore {
             let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
             let date = values?.contentModificationDate ?? Date()
             let size = values?.fileSize ?? 0
+
+            // 启动时丢掉解不开的坏文件，避免胶片条出现损坏缩略图
+            var width: Int?
+            var height: Int?
+            var hash: String?
+            if let data = try? Data(contentsOf: url) {
+                hash = sha256Hex(data)
+                if ["jpg", "jpeg"].contains(ext) {
+                    guard UIImage(data: data) != nil else { continue }
+                }
+                if let image = UIImage(data: data)?.normalizedUpOrientation() {
+                    width = Int(image.size.width * image.scale)
+                    height = Int(image.size.height * image.scale)
+                }
+            }
+
             photos.append(
                 CapturedPhoto(
                     fileURL: url,
                     fileName: url.lastPathComponent,
                     createdAt: date,
-                    byteCount: size
+                    byteCount: size,
+                    pixelWidth: width,
+                    pixelHeight: height,
+                    contentHash: hash
                 )
             )
         }

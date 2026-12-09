@@ -12,6 +12,9 @@ final class SonyCameraSession {
     private(set) var isOldProtocol: Bool = true
     private(set) var leftoverImage: (info: PTPObjectInfo, data: Data)?
 
+    /// 成功取图后，在 D215 仍显示有图时先别重复 GetObject，等内存标志落下或新 ObjectAdded。
+    private var suppressPropReadyUntilClear = false
+
     var onLog: ((String) -> Void)?
 
     init(camera: ICCameraDevice) {
@@ -36,6 +39,7 @@ final class SonyCameraSession {
             leftoverImage = try? await downloadCapturedImage()
         }
         clearObjectAddedFlag()
+        setSuppressPropReady(leftoverImage != nil)
     }
 
     /// 是否有待取照片。peekOnly 时不消费事件标志，供轮询使用。
@@ -47,6 +51,13 @@ final class SonyCameraSession {
             opcode: PTPOpcode.sonySDIOGetAllExtDevicePropInfo
         )
         let ready = try SonyPropInfoParser.isImageInMemory(payload)
+        if isSuppressingPropReady() {
+            if ready {
+                // D215 仍高：可能是刚下完同一张，勿重复读 0xFFFFC001
+                return false
+            }
+            setSuppressPropReady(false)
+        }
         if ready && !peekOnly {
             clearObjectAddedFlag()
         }
@@ -71,6 +82,8 @@ final class SonyCameraSession {
         )
         let trimmed = ImagePayloadTrimmer.trimToImagePayload(objectData)
         clearObjectAddedFlag()
+        // 取完后抑制 D215 重复触发，直到标志落下或新 ObjectAdded
+        setSuppressPropReady(true)
         return (info, trimmed)
     }
 
@@ -167,8 +180,22 @@ final class SonyCameraSession {
         if parsed.code == SonyEventCode.objectAdded {
             flagLock.lock()
             objectAddedFlag = true
+            // 新照片到来，允许再次下载
+            suppressPropReadyUntilClear = false
             flagLock.unlock()
         }
+    }
+
+    private func isSuppressingPropReady() -> Bool {
+        flagLock.lock()
+        defer { flagLock.unlock() }
+        return suppressPropReadyUntilClear
+    }
+
+    private func setSuppressPropReady(_ value: Bool) {
+        flagLock.lock()
+        suppressPropReadyUntilClear = value
+        flagLock.unlock()
     }
 
     private func peekObjectAddedFlag() -> Bool {

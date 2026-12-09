@@ -2,6 +2,7 @@ import Foundation
 import ImageCaptureCore
 import Combine
 import UIKit
+import Photos
 
 @MainActor
 final class TetherController: NSObject, ObservableObject {
@@ -11,18 +12,34 @@ final class TetherController: NSObject, ObservableObject {
     @Published private(set) var statusDetail: String = "用数据线连接 A6000，并把 USB 连接设为「电脑遥控」。"
     @Published private(set) var isCapturing = false
     @Published private(set) var isDownloading = false
+    @Published private(set) var selectedPhotoID: CapturedPhoto.ID?
 
     private let browser = CameraBrowser()
     private var session: SonyCameraSession?
     private var pollTask: Task<Void, Never>?
     private var activeCamera: ICCameraDevice?
     private var openSessionContinuation: CheckedContinuation<Void, Error>?
+    private var seenContentHashes: Set<String> = []
 
     override init() {
         super.init()
         browser.delegate = self
         photos = PhotoStore.loadExistingPhotos()
         latestPhoto = photos.first
+        selectedPhotoID = photos.first?.id
+        for photo in photos {
+            if let hash = photo.contentHash {
+                seenContentHashes.insert(hash)
+            }
+        }
+    }
+
+    var selectedPhoto: CapturedPhoto? {
+        if let selectedPhotoID,
+           let match = photos.first(where: { $0.id == selectedPhotoID }) {
+            return match
+        }
+        return latestPhoto
     }
 
     func start() {
@@ -46,6 +63,11 @@ final class TetherController: NSObject, ObservableObject {
         statusDetail = "已停止监听。"
     }
 
+    func selectPhoto(_ photo: CapturedPhoto) {
+        selectedPhotoID = photo.id
+        latestPhoto = photo
+    }
+
     /// 机身快门是主路径；此按钮为辅助。失败不影响继续接收机身拍摄。
     func captureFromApp() {
         guard let session, connectionState.isConnected, !isCapturing else { return }
@@ -55,12 +77,41 @@ final class TetherController: NSObject, ObservableObject {
             do {
                 try await session.triggerShutter()
                 statusDetail = "已触发快门，等待照片…"
-                // 轮询循环会负责下载；这里再主动等一轮，提升手感。
                 try await waitAndDownload(using: session, timeoutSeconds: 12)
             } catch {
                 statusDetail = "应用内拍摄失败（可改用机身快门）：\(error.localizedDescription)"
             }
             isCapturing = false
+        }
+    }
+
+    func deletePhoto(_ photo: CapturedPhoto) {
+        PhotoStore.deletePhoto(photo)
+        if let hash = photo.contentHash {
+            seenContentHashes.remove(hash)
+        }
+        photos.removeAll { $0.id == photo.id }
+        if selectedPhotoID == photo.id {
+            selectedPhotoID = photos.first?.id
+        }
+        if latestPhoto?.id == photo.id {
+            latestPhoto = photos.first
+        }
+        statusDetail = "已删除 \(photo.fileName)"
+    }
+
+    func savePhotoToAlbum(_ photo: CapturedPhoto) async -> String {
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else {
+            return "没有相册写入权限，请在设置里允许添加照片。"
+        }
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: photo.fileURL)
+            }
+            return "已保存到系统相册：\(photo.fileName)"
+        } catch {
+            return "保存失败：\(error.localizedDescription)"
         }
     }
 
@@ -88,14 +139,7 @@ final class TetherController: NSObject, ObservableObject {
                 connectionState = .connected(cameraName: newSession.cameraName)
                 statusDetail = "已连接。按机身快门即可，照片会直接进入本应用。"
                 if let leftover = newSession.leftoverImage {
-                    do {
-                        let photo = try PhotoStore.saveImageData(leftover.data, preferredName: leftover.info.filename)
-                        photos.insert(photo, at: 0)
-                        latestPhoto = photo
-                        statusDetail = "已连接，并取回相机里已有的一张照片：\(photo.fileName)"
-                    } catch {
-                        statusDetail = "已连接，但相机里已有的照片没能保存：\(error.localizedDescription)"
-                    }
+                    ingestDownloaded(data: leftover.data, preferredName: leftover.info.filename, connectedNote: true)
                 }
                 startPolling(with: newSession)
             } catch {
@@ -171,15 +215,44 @@ final class TetherController: NSObject, ObservableObject {
         defer { isDownloading = false }
         do {
             let result = try await session.downloadCapturedImage()
-            let photo = try PhotoStore.saveImageData(result.data, preferredName: result.info.filename)
-            photos.insert(photo, at: 0)
-            latestPhoto = photo
-            statusDetail = "已收到 \(photo.fileName)"
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            ingestDownloaded(data: result.data, preferredName: result.info.filename, connectedNote: false)
         } catch PTPError.notReady {
             // 竞态下可能刚好被取走，忽略。
         } catch {
             statusDetail = "下载失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// 统一入库：内容哈希去重 + 解码校验（失败不进列表）。
+    private func ingestDownloaded(data: Data, preferredName: String?, connectedNote: Bool) {
+        let hash = PhotoStore.sha256Hex(ImagePayloadTrimmer.trimToImagePayload(data))
+        if seenContentHashes.contains(hash) {
+            statusDetail = "已忽略重复照片（内容相同）"
+            return
+        }
+        do {
+            let photo = try PhotoStore.saveImageData(data, preferredName: preferredName)
+            if let contentHash = photo.contentHash {
+                if seenContentHashes.contains(contentHash) {
+                    PhotoStore.deletePhoto(photo)
+                    statusDetail = "已忽略重复照片（内容相同）"
+                    return
+                }
+                seenContentHashes.insert(contentHash)
+            } else {
+                seenContentHashes.insert(hash)
+            }
+            photos.insert(photo, at: 0)
+            latestPhoto = photo
+            selectedPhotoID = photo.id
+            if connectedNote {
+                statusDetail = "已连接，并取回相机里已有的一张照片：\(photo.fileName)"
+            } else {
+                statusDetail = "已收到 \(photo.fileName) · \(photo.dimensionText) · \(photo.formattedByteSize)"
+            }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        } catch {
+            statusDetail = "照片未入库：\(error.localizedDescription)"
         }
     }
 }

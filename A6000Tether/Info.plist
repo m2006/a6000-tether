@@ -6,5 +6,7 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>将联机拍摄的照片保存到系统相册，方便在其他 App 中查看和分享。</string>
 </dict>
 </plist>

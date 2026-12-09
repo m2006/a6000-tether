@@ -24,7 +24,7 @@ struct ProjectLibraryView: View {
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            StudioTheme.bg.ignoresSafeArea()
 
             VStack(spacing: 0) {
                 headerBar
@@ -39,10 +39,12 @@ struct ProjectLibraryView: View {
                 }
 
                 bottomDock
-                    .padding(.bottom, 8)
             }
         }
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(StudioTheme.bg, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarColorScheme(.dark, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Text(studio.currentProject?.name ?? "项目")
@@ -137,14 +139,14 @@ struct ProjectLibraryView: View {
                 .frame(width: 7, height: 7)
             Text(studio.tether.connectionState.shortText)
                 .font(.caption.weight(.medium))
-                .foregroundStyle(.white.opacity(0.8))
+                .foregroundStyle(StudioTheme.secondary)
             if studio.tether.isDownloading {
                 ProgressView().controlSize(.mini).tint(.white.opacity(0.7))
             }
             Spacer()
             Text("\(studio.photos.count) 张")
                 .font(.caption.monospacedDigit())
-                .foregroundStyle(.white.opacity(0.35))
+                .foregroundStyle(StudioTheme.tertiary)
             if isSelecting && !selectedIDs.isEmpty {
                 Button("删除", role: .destructive) { confirmDelete = true }
                     .font(.caption.weight(.semibold))
@@ -180,7 +182,7 @@ struct ProjectLibraryView: View {
 
     private var photoGrid: some View {
         ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: isLandscape ? 100 : 104), spacing: 4)], spacing: 4) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: isLandscape ? 118 : 112), spacing: 3)], spacing: 3) {
                 ForEach(studio.photos) { photo in
                     Button {
                         if isSelecting {
@@ -236,30 +238,38 @@ struct ProjectLibraryView: View {
                     }
                 }
             }
-            .padding(4)
+            .padding(.horizontal, 3)
+            .padding(.bottom, 8)
         }
     }
 
     private var bottomDock: some View {
-        HStack(spacing: 0) {
-            dockButton("联机", icon: "cable.connector") { showTether = true }
-            dockButton("拍照", icon: "camera.fill") { showCamera = true }
-            dockButton("相册", icon: "photo.on.rectangle") { showImporter = true }
-            dockButton("文件", icon: "folder") { showFileImporter = true }
+        VStack(spacing: 0) {
+            StudioHairline()
+            HStack(spacing: 0) {
+                dockButton("联机", icon: "cable.connector") { showTether = true }
+                dockButton("拍照", icon: "camera") { showCamera = true }
+                dockButton("相册", icon: "photo.on.rectangle") { showImporter = true }
+                dockButton("文件", icon: "folder") { showFileImporter = true }
+            }
+            .padding(.horizontal, 6)
+            .padding(.top, 8)
+            .padding(.bottom, 6)
         }
-        .padding(.horizontal, 8)
-        .padding(.top, 8)
+        .background(StudioTheme.panel)
     }
 
     private func dockButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 4) {
-                Image(systemName: icon).font(.body.weight(.medium))
-                Text(title).font(.system(size: 10))
+            VStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 18, weight: .regular))
+                Text(title)
+                    .font(.system(size: 11, weight: .medium))
             }
-            .foregroundStyle(.white.opacity(0.85))
+            .foregroundStyle(StudioTheme.text.opacity(0.86))
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
+            .padding(.vertical, 4)
         }
         .buttonStyle(.plain)
     }
@@ -299,7 +309,7 @@ struct TetherCaptureView: View {
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            StudioTheme.bg.ignoresSafeArea()
             VStack(spacing: 0) {
                 HStack {
                     Button("完成") { dismiss() }.foregroundStyle(.white)

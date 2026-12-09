@@ -272,6 +272,20 @@ final class StudioController: ObservableObject {
         return PhotoEditEngine.render(image: base, adjustments: adj, maxPixelSize: maxPixelSize) ?? base
     }
 
+    func coverImage(for project: StudioProject) -> UIImage? {
+        let meta = ProjectStore.loadPhotoMeta(projectID: project.id)
+        let name = project.coverFileName ?? meta.first?.fileName
+        guard let name else { return nil }
+        let url = ProjectStore.photosDirectory(projectID: project.id).appendingPathComponent(name)
+        let photo = CapturedPhoto(
+            fileURL: url,
+            fileName: name,
+            createdAt: project.updatedAt,
+            byteCount: 0
+        )
+        return photo.loadThumbnail(maxPixelSize: 720)
+    }
+
     func displayThumbnail(for photo: CapturedPhoto) -> UIImage? {
         let adj = adjustments(for: photo)
         if adj.isIdentity { return photo.loadThumbnail() }

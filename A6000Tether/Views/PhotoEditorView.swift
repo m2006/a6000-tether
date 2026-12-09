@@ -57,7 +57,7 @@ struct PhotoEditorView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                Color.black.ignoresSafeArea()
+                StudioTheme.bg.ignoresSafeArea()
                 if isLandscape {
                     landscapeLayout
                 } else {
@@ -163,7 +163,7 @@ struct PhotoEditorView: View {
                 }
             }
             .frame(width: 300)
-            .background(Color.white.opacity(0.03))
+            .background(StudioTheme.panel)
         }
     }
 
@@ -351,26 +351,34 @@ struct PhotoEditorView: View {
     // MARK: Tabs
 
     private var tabBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-                ForEach(EditorTab.allCases) { tab in
-                    Button {
-                        selectedTab = tab
-                    } label: {
-                        VStack(spacing: 2) {
-                            Image(systemName: tab.icon).font(.caption)
-                            Text(tab.title).font(.system(size: 9, weight: .medium))
+        VStack(spacing: 0) {
+            StudioHairline()
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 2) {
+                    ForEach(EditorTab.allCases) { tab in
+                        Button {
+                            selectedTab = tab
+                        } label: {
+                            VStack(spacing: 6) {
+                                Text(tab.title)
+                                    .font(.system(size: 13, weight: selectedTab == tab ? .semibold : .regular))
+                                    .foregroundStyle(selectedTab == tab ? StudioTheme.text : StudioTheme.secondary)
+                                Rectangle()
+                                    .fill(selectedTab == tab ? StudioTheme.accent : Color.clear)
+                                    .frame(height: 1.5)
+                                    .padding(.horizontal, 6)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.top, 10)
                         }
-                        .foregroundStyle(selectedTab == tab ? Color.white : Color.white.opacity(0.35))
-                        .frame(width: 52)
-                        .padding(.vertical, 6)
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
+                .padding(.horizontal, 6)
             }
-            .padding(.horizontal, 8)
+            StudioHairline()
         }
-        .background(Color.white.opacity(0.04))
+        .background(StudioTheme.panel)
     }
 
     @ViewBuilder
@@ -656,7 +664,7 @@ struct PhotoEditorView: View {
             Slider(value: value, in: range, onEditingChanged: { editing in
                 if !editing { sliderUndoPushed = false }
             })
-            .tint(.white.opacity(0.85))
+            .tint(StudioTheme.accent)
         }
     }
 

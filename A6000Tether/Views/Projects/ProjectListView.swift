@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct ProjectListView: View {
     @EnvironmentObject private var studio: StudioController
@@ -11,57 +12,40 @@ struct ProjectListView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                Color.black.ignoresSafeArea()
+                StudioTheme.bg.ignoresSafeArea()
                 if studio.projects.isEmpty {
-                    VStack(spacing: 12) {
-                        Image(systemName: "rectangle.stack.badge.plus")
-                            .font(.system(size: 40, weight: .ultraLight))
-                            .foregroundStyle(.white.opacity(0.35))
-                        Text("还没有项目")
-                            .foregroundStyle(.white.opacity(0.7))
-                        Button("新建项目") { showNew = true }
-                            .buttonStyle(.borderedProminent)
-                            .tint(.white)
-                            .foregroundStyle(.black)
-                    }
+                    emptyState
                 } else {
                     ScrollView {
-                        LazyVStack(spacing: 10) {
-                            ForEach(studio.projects) { project in
-                                NavigationLink {
-                                    ProjectLibraryView(projectID: project.id)
-                                } label: {
-                                    ProjectRow(project: project)
-                                }
-                                .contextMenu {
-                                    Button("重命名") {
-                                        renameTarget = project
-                                        renameText = project.name
+                        VStack(alignment: .leading, spacing: 18) {
+                            header
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 156), spacing: 14)], spacing: 14) {
+                                ForEach(studio.projects) { project in
+                                    NavigationLink {
+                                        ProjectLibraryView(projectID: project.id)
+                                    } label: {
+                                        ProjectCoverCard(project: project, cover: studio.coverImage(for: project))
                                     }
-                                    Button("删除", role: .destructive) {
-                                        deleteTarget = project
+                                    .buttonStyle(.plain)
+                                    .contextMenu {
+                                        Button("重命名") {
+                                            renameTarget = project
+                                            renameText = project.name
+                                        }
+                                        Button("删除", role: .destructive) {
+                                            deleteTarget = project
+                                        }
                                     }
                                 }
                             }
                         }
-                        .padding(16)
+                        .padding(.horizontal, 18)
+                        .padding(.top, 8)
+                        .padding(.bottom, 28)
                     }
                 }
             }
-            .navigationTitle("澜影像")
-            .navigationBarTitleDisplayMode(.large)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    tetherChip
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showNew = true
-                    } label: {
-                        Image(systemName: "plus")
-                    }
-                }
-            }
+            .toolbar(.hidden, for: .navigationBar)
             .alert("新建项目", isPresented: $showNew) {
                 TextField("项目名称", text: $newName)
                 Button("创建") {
@@ -105,60 +89,105 @@ struct ProjectListView: View {
         .preferredColorScheme(.dark)
     }
 
-    private var tetherChip: some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(statusColor)
-                .frame(width: 7, height: 7)
-            Text(studio.tether.connectionState.shortText)
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.white.opacity(0.75))
+    private var header: some View {
+        HStack(alignment: .bottom) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("澜影像")
+                    .font(.system(size: 30, weight: .semibold))
+                    .foregroundStyle(StudioTheme.text)
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(statusColor)
+                        .frame(width: 6, height: 6)
+                    Text(studio.tether.connectionState.shortText)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(StudioTheme.secondary)
+                }
+            }
+            Spacer()
+            Button {
+                showNew = true
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(StudioTheme.bg)
+                    .frame(width: 36, height: 36)
+                    .background(StudioTheme.accent, in: Circle())
+            }
+            .buttonStyle(.plain)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(Color.white.opacity(0.06), in: Capsule())
+        .padding(.top, 6)
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 16) {
+            header
+                .padding(.horizontal, 18)
+            Spacer()
+            Image(systemName: "rectangle.stack")
+                .font(.system(size: 36, weight: .ultraLight))
+                .foregroundStyle(StudioTheme.tertiary)
+            Text("还没有项目")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(StudioTheme.text)
+            Text("新建一个项目，联机、拍照或导入的照片都会放在这里")
+                .font(.system(size: 13))
+                .foregroundStyle(StudioTheme.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 40)
+            Button("新建项目") { showNew = true }
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(StudioTheme.bg)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 10)
+                .background(StudioTheme.accent, in: Capsule())
+            Spacer()
+        }
     }
 
     private var statusColor: Color {
         switch studio.tether.connectionState {
-        case .connected: return Color(red: 0.32, green: 0.86, blue: 0.52)
-        case .handshaking, .browsing: return Color(red: 0.98, green: 0.78, blue: 0.28)
-        case .failed: return Color(red: 0.95, green: 0.35, blue: 0.35)
-        case .disconnected: return .gray
+        case .connected: return Color(red: 0.45, green: 0.82, blue: 0.58)
+        case .handshaking, .browsing: return StudioTheme.accent
+        case .failed: return Color(red: 0.90, green: 0.42, blue: 0.40)
+        case .disconnected: return Color.white.opacity(0.28)
         }
     }
 }
 
-private struct ProjectRow: View {
+private struct ProjectCoverCard: View {
     let project: StudioProject
+    let cover: UIImage?
 
     var body: some View {
-        HStack(spacing: 14) {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.white.opacity(0.06))
-                .frame(width: 56, height: 56)
-                .overlay(
-                    Image(systemName: "photo.on.rectangle")
-                        .foregroundStyle(.white.opacity(0.35))
-                )
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(project.name)
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                Text("\(project.photoCount) 张 · \(project.updatedAt.formatted(date: .abbreviated, time: .shortened))")
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.4))
+        VStack(alignment: .leading, spacing: 8) {
+            ZStack {
+                StudioTheme.elevated
+                if let cover {
+                    Image(uiImage: cover)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Image(systemName: "photo")
+                        .font(.system(size: 26, weight: .ultraLight))
+                        .foregroundStyle(StudioTheme.tertiary)
+                }
             }
-            Spacer()
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.25))
+            .frame(maxWidth: .infinity)
+            .aspectRatio(4 / 5, contentMode: .fit)
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(project.name)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(StudioTheme.text)
+                    .lineLimit(1)
+                Text("\(project.photoCount) 张")
+                    .font(.system(size: 12))
+                    .foregroundStyle(StudioTheme.secondary)
+            }
+            .padding(.horizontal, 2)
         }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.white.opacity(0.04))
-        )
     }
 }

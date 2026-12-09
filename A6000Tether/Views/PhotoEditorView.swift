@@ -247,14 +247,14 @@ struct PhotoEditorView: View {
     private var colorSliders: some View {
         ScrollView {
             VStack(spacing: 10) {
-                editSlider("曝光", value: binding(.exposure, range: -2...2), range: -2...2)
-                editSlider("对比度", value: binding(.contrast, range: -1...1), range: -1...1)
-                editSlider("高光", value: binding(.highlights, range: -1...1), range: -1...1)
-                editSlider("阴影", value: binding(.shadows, range: -1...1), range: -1...1)
-                editSlider("饱和度", value: binding(.saturation, range: -1...1), range: -1...1)
-                editSlider("色温", value: binding(.temperature, range: -1...1), range: -1...1)
-                editSlider("色调", value: binding(.tint, range: -1...1), range: -1...1)
-                editSlider("锐度", value: binding(.sharpness, range: 0...1), range: 0...1, bipolar: false)
+                editSlider("曝光", value: binding(\.exposure, range: -2...2), range: -2...2)
+                editSlider("对比度", value: binding(\.contrast, range: -1...1), range: -1...1)
+                editSlider("高光", value: binding(\.highlights, range: -1...1), range: -1...1)
+                editSlider("阴影", value: binding(\.shadows, range: -1...1), range: -1...1)
+                editSlider("饱和度", value: binding(\.saturation, range: -1...1), range: -1...1)
+                editSlider("色温", value: binding(\.temperature, range: -1...1), range: -1...1)
+                editSlider("色调", value: binding(\.tint, range: -1...1), range: -1...1)
+                editSlider("锐度", value: binding(\.sharpness, range: 0...1), range: 0...1, bipolar: false)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 8)

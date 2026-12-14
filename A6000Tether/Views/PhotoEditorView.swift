@@ -751,8 +751,9 @@ struct PhotoEditorView: View {
         undoStack.removeAll()
         redoStack.removeAll()
 
+        let previewSize = previewMaxPixels
         let preview = await Task.detached(priority: .userInitiated) {
-            p.loadImage(maxPixelSize: previewMaxPixels)
+            p.loadImage(maxPixelSize: previewSize)
         }.value
         guard !Task.isCancelled, p.id == currentPhotoID else { return }
         guard let preview else {
@@ -793,11 +794,12 @@ struct PhotoEditorView: View {
         let target = pendingAdjustments ?? value
         pendingAdjustments = nil
         let faceObs = face
+        let previewSize = previewMaxPixels
         Task.detached(priority: .userInitiated) {
             let rendered = PhotoEditEngine.render(
                 image: base,
                 adjustments: target,
-                maxPixelSize: previewMaxPixels,
+                maxPixelSize: previewSize,
                 faceObservation: target.hasBeauty ? faceObs : nil
             )
             await MainActor.run {

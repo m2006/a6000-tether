@@ -97,8 +97,8 @@ struct DeviceCameraView: View {
         do {
             let image = try await camera.capturePhoto()
             let name = "iPhone-\(Int(Date().timeIntervalSince1970)).jpg"
-            studio.ingestJPEGImage(image, preferredName: name, source: .deviceCamera)
-            toast = "已加入当前项目"
+            let added = await studio.ingestJPEGImage(image, preferredName: name, source: .deviceCamera)
+            toast = added != nil ? "已加入当前项目" : (studio.statusMessage ?? "未入库")
             try? await Task.sleep(nanoseconds: 900_000_000)
             toast = nil
         } catch {

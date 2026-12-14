@@ -24,7 +24,7 @@ struct PhotoDetailView: View {
             Color.black.ignoresSafeArea()
             TabView(selection: $currentID) {
                 ForEach(list) { photo in
-                    ZoomableImagePage(photo: photo, image: studio.displayImage(for: photo))
+                    ZoomableImagePage(photo: photo, adjustments: studio.adjustments(for: photo))
                         .tag(photo.id)
                 }
             }
@@ -70,41 +70,75 @@ struct PhotoDetailView: View {
 
 private struct ZoomableImagePage: View {
     let photo: CapturedPhoto
-    let image: UIImage?
+    let adjustments: PhotoEditAdjustments
+    @State private var image: UIImage?
     @State private var scale: CGFloat = 1
     @State private var lastScale: CGFloat = 1
     @State private var offset: CGSize = .zero
     @State private var lastOffset: CGSize = .zero
 
+    init(photo: CapturedPhoto, adjustments: PhotoEditAdjustments) {
+        self.photo = photo
+        self.adjustments = adjustments
+        _image = State(initialValue: PhotoImageCache.shared.cachedDisplayImage(
+            for: photo,
+            maxPixelSize: 2200,
+            adjustments: adjustments
+        ))
+    }
+
     var body: some View {
         GeometryReader { geo in
-            if let image {
-                let fit = fitted(image.size, in: geo.size)
-                Image(uiImage: image)
-                    .resizable()
-                    .frame(width: fit.width, height: fit.height)
-                    .scaleEffect(scale)
-                    .offset(offset)
-                    .position(x: geo.size.width / 2, y: geo.size.height / 2)
-                    .gesture(
-                        MagnificationGesture()
-                            .onChanged { v in scale = min(max(lastScale * v, 1), 5) }
-                            .onEnded { _ in lastScale = scale }
-                    )
-                    .simultaneousGesture(
-                        DragGesture()
-                            .onChanged { v in
-                                guard scale > 1.01 else { return }
-                                offset = CGSize(width: lastOffset.width + v.translation.width, height: lastOffset.height + v.translation.height)
+            ZStack {
+                Color.clear
+                if let image {
+                    let fit = fitted(image.size, in: geo.size)
+                    Image(uiImage: image)
+                        .resizable()
+                        .frame(width: fit.width, height: fit.height)
+                        .scaleEffect(scale)
+                        .offset(offset)
+                        .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                        .gesture(
+                            MagnificationGesture()
+                                .onChanged { v in scale = min(max(lastScale * v, 1), 5) }
+                                .onEnded { _ in lastScale = scale }
+                        )
+                        .simultaneousGesture(
+                            DragGesture()
+                                .onChanged { v in
+                                    guard scale > 1.01 else { return }
+                                    offset = CGSize(width: lastOffset.width + v.translation.width, height: lastOffset.height + v.translation.height)
+                                }
+                                .onEnded { _ in lastOffset = offset }
+                        )
+                        .onTapGesture(count: 2) {
+                            withAnimation {
+                                scale = 1; lastScale = 1; offset = .zero; lastOffset = .zero
                             }
-                            .onEnded { _ in lastOffset = offset }
-                    )
-                    .onTapGesture(count: 2) {
-                        withAnimation {
-                            scale = 1; lastScale = 1; offset = .zero; lastOffset = .zero
                         }
-                    }
+                } else {
+                    ProgressView().tint(.white)
+                }
             }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+        .task(id: PhotoImageRequestKey(photo: photo, maxPixelSize: 2200, adjustments: adjustments)) {
+            if let cached = PhotoImageCache.shared.cachedDisplayImage(
+                for: photo,
+                maxPixelSize: 2200,
+                adjustments: adjustments
+            ) {
+                image = cached
+                return
+            }
+            let loaded = await PhotoImageCache.shared.displayImage(
+                for: photo,
+                maxPixelSize: 2200,
+                adjustments: adjustments
+            )
+            guard !Task.isCancelled else { return }
+            if let loaded { image = loaded }
         }
         .onChange(of: photo.id) { _, _ in
             scale = 1; lastScale = 1; offset = .zero; lastOffset = .zero

@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import ImageIO
 import CryptoKit
 
 enum PhotoStoreError: LocalizedError {
@@ -181,7 +182,21 @@ enum PhotoStore {
             }
             return (nil, nil)
         }
-        if let image = UIImage(data: payload)?.normalizedUpOrientation() {
+        // 只读图片头里的尺寸 / 方向，不再把整张大图重绘一遍。
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        if let source = CGImageSourceCreateWithData(payload as CFData, sourceOptions as CFDictionary),
+           let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
+            let width = props[kCGImagePropertyPixelWidth] as? Int
+            let height = props[kCGImagePropertyPixelHeight] as? Int
+            let orientation = props[kCGImagePropertyOrientation] as? Int ?? 1
+            if let width, let height, width > 0, height > 0 {
+                if (5...8).contains(orientation) {
+                    return (height, width)
+                }
+                return (width, height)
+            }
+        }
+        if let image = UIImage(data: payload) {
             return (Int(image.size.width * image.scale), Int(image.size.height * image.scale))
         }
         return (nil, nil)

@@ -1,7 +1,7 @@
 import Foundation
 import CoreGraphics
 
-struct PhotoEditAdjustments: Codable, Equatable {
+struct PhotoEditAdjustments: Codable, Equatable, Hashable {
     // Color
     var exposure: Double = 0
     var contrast: Double = 0
@@ -143,7 +143,7 @@ struct PhotoEditAdjustments: Codable, Equatable {
     }
 }
 
-struct CodableRect: Codable, Equatable {
+struct CodableRect: Codable, Equatable, Hashable {
     var x: Double
     var y: Double
     var width: Double
@@ -200,7 +200,7 @@ enum LiquifyMode: String, Codable, Hashable {
     case push, shrink, expand
 }
 
-struct LiquifyStroke: Codable, Equatable, Identifiable {
+struct LiquifyStroke: Codable, Equatable, Identifiable, Hashable {
     var id: UUID
     var mode: LiquifyMode
     var points: [CodablePoint]
@@ -216,7 +216,7 @@ struct LiquifyStroke: Codable, Equatable, Identifiable {
     }
 }
 
-struct HealStroke: Codable, Equatable, Identifiable {
+struct HealStroke: Codable, Equatable, Identifiable, Hashable {
     var id: UUID
     var center: CodablePoint
     var radius: Double
@@ -228,7 +228,7 @@ struct HealStroke: Codable, Equatable, Identifiable {
     }
 }
 
-struct CodablePoint: Codable, Equatable {
+struct CodablePoint: Codable, Equatable, Hashable {
     var x: Double
     var y: Double
     var cgPoint: CGPoint { CGPoint(x: x, y: y) }

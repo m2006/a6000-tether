@@ -63,11 +63,15 @@ struct CapturedPhoto: Identifiable, Hashable {
 
     var isRAW: Bool { mediaKind == .raw }
 
-    var formattedByteSize: String {
+    private static let byteFormatter: ByteCountFormatter = {
         let formatter = ByteCountFormatter()
         formatter.countStyle = .file
         formatter.allowedUnits = [.useKB, .useMB]
-        return formatter.string(fromByteCount: Int64(byteCount))
+        return formatter
+    }()
+
+    var formattedByteSize: String {
+        Self.byteFormatter.string(fromByteCount: Int64(byteCount))
     }
 
     var dimensionText: String {
@@ -99,7 +103,7 @@ struct CapturedPhoto: Identifiable, Hashable {
 
     func loadThumbnail(maxPixelSize: CGFloat = 240) -> UIImage? {
         if isRAW {
-            return RawImageDecoder.decodePreview(at: fileURL, maxPixelSize: maxPixelSize)
+            return RawImageDecoder.decodeThumbnail(at: fileURL, maxPixelSize: maxPixelSize)
         }
         let url = fileURL as CFURL
         guard let source = CGImageSourceCreateWithURL(url, nil) else { return nil }

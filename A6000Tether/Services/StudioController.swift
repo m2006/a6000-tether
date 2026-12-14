@@ -39,7 +39,9 @@ final class StudioController: ObservableObject {
         reloadCurrentProjectPhotos()
 
         tether.onIngested = { [weak self] data, name in
-            self?.ingest(data: data, preferredName: name, source: .tether)
+            Task { @MainActor in
+                await self?.ingestAsync(data: data, preferredName: name, source: .tether)
+            }
         }
         tether.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
@@ -73,6 +75,13 @@ final class StudioController: ObservableObject {
         refreshProjects()
         openProject(p)
         return p
+    }
+
+    func renameProject(_ project: StudioProject, to name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        ProjectStore.renameProject(id: project.id, name: trimmed)
+        refreshProjects()
     }
 
     func renameCurrentProject(_ name: String) {
@@ -130,7 +139,6 @@ final class StudioController: ObservableObject {
         photos[idx].isFavorite.toggle()
         persistMeta()
         if sortFavoritesFirst { reloadCurrentProjectPhotos() }
-        else { objectWillChange.send() }
     }
 
     func deletePhotos(_ targets: [CapturedPhoto]) {
@@ -200,22 +208,98 @@ final class StudioController: ObservableObject {
         }
     }
 
-    func ingestJPEGImage(_ image: UIImage, preferredName: String?, source: PhotoSource) {
-        guard let data = image.jpegData(compressionQuality: 0.92) else {
+    @discardableResult
+    func ingestJPEGImage(_ image: UIImage, preferredName: String?, source: PhotoSource) async -> CapturedPhoto? {
+        let data = await Task.detached(priority: .userInitiated) {
+            image.jpegData(compressionQuality: 0.92)
+        }.value
+        guard let data else {
             statusMessage = "无法编码照片"
-            return
+            return nil
         }
-        _ = ingest(data: data, preferredName: preferredName, source: source)
+        return await ingestAsync(data: data, preferredName: preferredName, source: source)
     }
 
-    func ingestFileURL(_ url: URL, source: PhotoSource) {
+    func ingestFileURL(_ url: URL, source: PhotoSource) async {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url) else {
+        let data = await Task.detached(priority: .userInitiated) {
+            try? Data(contentsOf: url)
+        }.value
+        guard let data else {
             statusMessage = "无法读取文件"
             return
         }
-        _ = ingest(data: data, preferredName: url.lastPathComponent, source: source)
+        _ = await ingestAsync(data: data, preferredName: url.lastPathComponent, source: source)
+    }
+
+    /// 后台完成去重哈希、写文件、尺寸读取，避免导入 / 联机收图时卡住界面。
+    @discardableResult
+    func ingestAsync(data: Data, preferredName: String?, source: PhotoSource) async -> CapturedPhoto? {
+        guard let projectID = currentProjectID else {
+            statusMessage = "请先打开一个项目"
+            return nil
+        }
+
+        let prepared = await Task.detached(priority: .userInitiated) { () -> (Data, String) in
+            let trimmed = ImagePayloadTrimmer.trimToImagePayload(data)
+            return (trimmed, PhotoStore.sha256Hex(trimmed))
+        }.value
+        let trimmed = prepared.0
+        let hash = prepared.1
+        if seenHashes.contains(hash) {
+            statusMessage = "已忽略重复照片"
+            return nil
+        }
+
+        do {
+            let photo = try await Task.detached(priority: .userInitiated) {
+                try PhotoStore.saveImageData(
+                    trimmed,
+                    preferredName: preferredName,
+                    projectID: projectID,
+                    source: source
+                )
+            }.value
+
+            if let h = photo.contentHash {
+                if seenHashes.contains(h) {
+                    PhotoStore.deletePhoto(photo)
+                    statusMessage = "已忽略重复照片"
+                    return nil
+                }
+                seenHashes.insert(h)
+            } else {
+                seenHashes.insert(hash)
+            }
+
+            let incoming = PhotoEditStore.adjustmentsForIncomingPhoto()
+            if currentProjectID == projectID {
+                if !incoming.isIdentity {
+                    adjustmentsByFileName[photo.fileName] = incoming
+                    PhotoEditStore.saveAdjustments(incoming, forFileName: photo.fileName, projectID: projectID)
+                }
+                photos.insert(photo, at: 0)
+                selectedPhotoID = photo.id
+                persistMeta()
+            } else {
+                if !incoming.isIdentity {
+                    PhotoEditStore.saveAdjustments(incoming, forFileName: photo.fileName, projectID: projectID)
+                }
+                var meta = ProjectStore.loadPhotoMeta(projectID: projectID)
+                meta.insert(photo.toMeta(), at: 0)
+                ProjectStore.savePhotoMeta(projectID: projectID, meta: meta)
+                refreshProjects()
+            }
+
+            let kind = photo.mediaKind.badgeTitle
+            statusMessage = "已加入 \(photo.fileName) · \(kind) · \(photo.formattedByteSize)"
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            return photo
+        } catch {
+            statusMessage = "未入库：\(error.localizedDescription)"
+            return nil
+        }
     }
 
     // MARK: - Edits
@@ -236,15 +320,27 @@ final class StudioController: ObservableObject {
         if !clamped.isIdentity {
             PhotoEditStore.lastAdjustments = clamped
         }
-        objectWillChange.send()
     }
 
     @discardableResult
     func syncAdjustments(_ adjustments: PhotoEditAdjustments, from source: CapturedPhoto) -> Int {
+        let clamped = adjustments.clamped()
+        guard let currentID = currentProjectID else { return 0 }
+        var updated = adjustmentsByFileName
         var count = 0
         for photo in photos where photo.id != source.id {
-            saveAdjustments(adjustments, for: photo)
+            let projectID = photo.projectID ?? currentID
+            if clamped.isIdentity {
+                updated.removeValue(forKey: photo.fileName)
+            } else {
+                updated[photo.fileName] = clamped
+            }
+            PhotoEditStore.saveAdjustments(clamped, forFileName: photo.fileName, projectID: projectID)
             count += 1
+        }
+        adjustmentsByFileName = updated
+        if !clamped.isIdentity {
+            PhotoEditStore.lastAdjustments = clamped
         }
         return count
     }
@@ -306,10 +402,14 @@ final class StudioController: ObservableObject {
             return "已保存到系统相册：\(photo.fileName)"
         } catch {
             // 有些 RAW 不能直接进相册，尝试导出预览 JPEG
-            if photo.isRAW,
-               let preview = photo.loadImage(maxPixelSize: 4096),
-               let data = preview.jpegData(compressionQuality: 0.92) {
-                return await saveEditedJPEGToAlbum(data: data, suggestedName: photo.fileName)
+            if photo.isRAW {
+                let data = await Task.detached(priority: .userInitiated) { () -> Data? in
+                    guard let preview = photo.loadImage(maxPixelSize: 4096) else { return nil }
+                    return preview.jpegData(compressionQuality: 0.92)
+                }.value
+                if let data {
+                    return await saveEditedJPEGToAlbum(data: data, suggestedName: photo.fileName)
+                }
             }
             return "保存失败：\(error.localizedDescription)"
         }
@@ -322,14 +422,25 @@ final class StudioController: ObservableObject {
         }
         let stem = (suggestedName as NSString).deletingPathExtension
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent("\(stem)-edited-\(UUID().uuidString.prefix(6)).jpg")
+        let written = await Task.detached(priority: .userInitiated) { () -> Bool in
+            do {
+                try data.write(to: temp, options: .atomic)
+                return true
+            } catch {
+                return false
+            }
+        }.value
+        guard written else {
+            return "导出失败：无法写入临时文件"
+        }
         do {
-            try data.write(to: temp, options: .atomic)
             try await PHPhotoLibrary.shared().performChanges {
                 PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: temp)
             }
             try? FileManager.default.removeItem(at: temp)
             return "已导出修图 JPEG（原图/ARW 未改动）"
         } catch {
+            try? FileManager.default.removeItem(at: temp)
             return "导出失败：\(error.localizedDescription)"
         }
     }

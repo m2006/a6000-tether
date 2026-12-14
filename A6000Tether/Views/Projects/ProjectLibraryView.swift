@@ -88,12 +88,15 @@ struct ProjectLibraryView: View {
         }
         .photosPicker(isPresented: $showImporter, selection: $selectedItems, matching: .images, photoLibrary: .shared())
         .onChange(of: selectedItems) { _, items in
+            guard !items.isEmpty else { return }
             Task { await importPicked(items) }
         }
         .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.image, .rawImage, .data], allowsMultipleSelection: true) { result in
             if case .success(let urls) = result {
-                for url in urls {
-                    studio.ingestFileURL(url, source: .importFile)
+                Task {
+                    for url in urls {
+                        await studio.ingestFileURL(url, source: .importFile)
+                    }
                 }
             }
         }
@@ -194,13 +197,11 @@ struct ProjectLibraryView: View {
                         }
                     } label: {
                         ZStack(alignment: .topLeading) {
-                            Group {
-                                if let image = studio.displayThumbnail(for: photo) {
-                                    Image(uiImage: image).resizable().scaledToFill()
-                                } else {
-                                    Color.white.opacity(0.06)
-                                }
-                            }
+                            AsyncPhotoThumbnail(
+                                photo: photo,
+                                maxPixelSize: 240,
+                                adjustments: studio.adjustments(for: photo)
+                            )
                             .frame(minWidth: 0, maxWidth: .infinity)
                             .aspectRatio(1, contentMode: .fill)
                             .clipped()
@@ -277,9 +278,9 @@ struct ProjectLibraryView: View {
     private func importPicked(_ items: [PhotosPickerItem]) async {
         for item in items {
             if let data = try? await item.loadTransferable(type: Data.self) {
-                _ = studio.ingest(data: data, preferredName: nil, source: .importAlbum)
+                _ = await studio.ingestAsync(data: data, preferredName: nil, source: .importAlbum)
             } else if let data = try? await item.loadTransferable(type: DataImport.self)?.data {
-                _ = studio.ingest(data: data, preferredName: nil, source: .importAlbum)
+                _ = await studio.ingestAsync(data: data, preferredName: nil, source: .importAlbum)
             }
         }
         selectedItems = []
@@ -367,14 +368,13 @@ struct TetherCaptureView: View {
 
     private var review: some View {
         Group {
-            if let photo = studio.selectedPhoto, let image = studio.displayImage(for: photo) {
-                GeometryReader { geo in
-                    let s = min(geo.size.width / max(image.size.width, 1), geo.size.height / max(image.size.height, 1))
-                    Image(uiImage: image)
-                        .resizable()
-                        .frame(width: image.size.width * s, height: image.size.height * s)
-                        .position(x: geo.size.width / 2, y: geo.size.height / 2)
-                        .onTapGesture { editingPhoto = photo }
+            if let photo = studio.selectedPhoto {
+                AsyncPhotoDisplay(
+                    photo: photo,
+                    maxPixelSize: 2200,
+                    adjustments: studio.adjustments(for: photo)
+                ) {
+                    editingPhoto = photo
                 }
                 .overlay(alignment: .bottom) {
                     HStack {
@@ -404,16 +404,14 @@ struct TetherCaptureView: View {
 
     private var film: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
+            LazyHStack(spacing: 6) {
                 ForEach(studio.photos) { photo in
                     Button { studio.selectPhoto(photo) } label: {
-                        ZStack {
-                            if let thumb = studio.displayThumbnail(for: photo) {
-                                Image(uiImage: thumb).resizable().scaledToFill()
-                            } else {
-                                Color.white.opacity(0.08)
-                            }
-                        }
+                        AsyncPhotoThumbnail(
+                            photo: photo,
+                            maxPixelSize: 160,
+                            adjustments: studio.adjustments(for: photo)
+                        )
                         .frame(width: 56, height: 56)
                         .clipShape(RoundedRectangle(cornerRadius: 4))
                         .overlay(

@@ -30,6 +30,17 @@ enum RawImageDecoder {
         }
     }
 
+    /// 缩略图优先用 ImageIO 内嵌预览，避免小图也跑完整 RAW 解码。
+    static func decodeThumbnail(at url: URL, maxPixelSize: CGFloat = 240) -> UIImage? {
+        if let thumbnail = decodeWithImageIOThumbnail(url: url, maxPixelSize: maxPixelSize) {
+            return thumbnail
+        }
+        if let embedded = decodeEmbeddedPreview(url: url, maxPixelSize: maxPixelSize) {
+            return embedded
+        }
+        return decodeWithCIRAW(url: url, maxPixelSize: maxPixelSize)
+    }
+
     /// 像素尺寸（若能从 ImageIO 读到）。
     static func pixelSize(at url: URL) -> (Int, Int)? {
         let sourceOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]

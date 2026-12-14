@@ -17,7 +17,6 @@ struct PhotoEditorView: View {
     @State private var colorSub: ColorSub = .basic
     @State private var previewImage: UIImage?
     @State private var basePreview: UIImage?
-    @State private var fullImage: UIImage?
     @State private var face: VNFaceObservation?
     @State private var faceChecked = false
     @State private var isComparing = false
@@ -31,6 +30,10 @@ struct PhotoEditorView: View {
     @State private var isCropping = false
     @State private var draftCrop: CGRect = CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8)
     @State private var isRendering = false
+    @State private var isExporting = false
+    @State private var renderGeneration = 0
+    @State private var isPressingPreview = false
+    @State private var compareBeforePress = false
     @State private var pendingAdjustments: PhotoEditAdjustments?
     @State private var sliderUndoPushed = false
     @State private var liquifyMode: LiquifyMode = .push
@@ -109,18 +112,11 @@ struct PhotoEditorView: View {
                         .padding(.top, 56)
                 }
             }
-            .onAppear {
-                adjustments = studio.adjustments(for: currentPhoto)
-                loadBase()
+            .task(id: currentPhotoID) {
+                await loadCurrentPhoto()
             }
             .onChange(of: adjustments) { _, newValue in
                 schedulePreview(newValue)
-            }
-            .onChange(of: currentPhotoID) { _, _ in
-                adjustments = studio.adjustments(for: currentPhoto)
-                undoStack.removeAll()
-                redoStack.removeAll()
-                loadBase()
             }
         }
         .preferredColorScheme(.dark)
@@ -193,11 +189,6 @@ struct PhotoEditorView: View {
                     .foregroundStyle(isComparing ? Color.orange : .white.opacity(0.9))
                     .frame(width: 32, height: 32)
             }
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { _ in isComparing = true }
-                    .onEnded { _ in isComparing = false }
-            )
             Menu {
                 Button("导出修图 JPEG 到相册") { exportToAlbum() }
                 Button("分享修图 JPEG") { exportAndShare() }
@@ -259,7 +250,7 @@ struct PhotoEditorView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                         .padding(10)
                 }
-                if isRendering {
+                if isRendering || isExporting {
                     ProgressView()
                         .controlSize(.mini)
                         .tint(.white)
@@ -280,6 +271,10 @@ struct PhotoEditorView: View {
                         currentStrokePoints.append(CodablePoint(p))
                     }
                 } else {
+                    if !isPressingPreview {
+                        compareBeforePress = isComparing
+                        isPressingPreview = true
+                    }
                     isComparing = true
                 }
             }
@@ -293,7 +288,8 @@ struct PhotoEditorView: View {
                     next.healStrokes.append(HealStroke(center: CodablePoint(p), radius: brushRadius))
                     adjustments = next
                 } else {
-                    isComparing = false
+                    isComparing = compareBeforePress
+                    isPressingPreview = false
                 }
             }
     }
@@ -318,20 +314,19 @@ struct PhotoEditorView: View {
 
     private var filmStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
+            LazyHStack(spacing: 6) {
                 ForEach(studio.photos) { p in
                     Button {
+                        guard p.id != currentPhotoID else { return }
                         // 切图前保存当前
                         studio.saveAdjustments(adjustments, for: currentPhoto)
                         currentPhotoID = p.id
                     } label: {
-                        ZStack {
-                            if let thumb = studio.displayThumbnail(for: p) {
-                                Image(uiImage: thumb).resizable().scaledToFill()
-                            } else {
-                                Color.white.opacity(0.08)
-                            }
-                        }
+                        AsyncPhotoThumbnail(
+                            photo: p,
+                            maxPixelSize: 160,
+                            adjustments: studio.adjustments(for: p)
+                        )
                         .frame(width: 48, height: 48)
                         .clipShape(RoundedRectangle(cornerRadius: 3))
                         .overlay(
@@ -481,7 +476,9 @@ struct PhotoEditorView: View {
             }
             let idx = hslBand.rawValue
             editSlider("色相", value: hslBinding(\.hslHue, index: idx), range: -1...1)
+                .padding(.horizontal, 12)
             editSlider("饱和度", value: hslBinding(\.hslSat, index: idx), range: -1...1)
+                .padding(.horizontal, 12)
             editSlider("明度", value: hslBinding(\.hslLum, index: idx), range: -1...1)
                 .padding(.horizontal, 12)
         }
@@ -526,8 +523,11 @@ struct PhotoEditorView: View {
                     .padding(.horizontal, 12)
             }
             editSlider("磨皮", value: binding(\.beautySmooth, 0...1), range: 0...1, bipolar: false)
+                .padding(.horizontal, 12)
             editSlider("美白", value: binding(\.beautyWhiten, 0...1), range: 0...1, bipolar: false)
+                .padding(.horizontal, 12)
             editSlider("瘦脸", value: binding(\.beautySlimFace, 0...1), range: 0...1, bipolar: false)
+                .padding(.horizontal, 12)
             editSlider("大眼", value: binding(\.beautyBigEye, 0...1), range: 0...1, bipolar: false)
                 .padding(.horizontal, 12)
         }
@@ -557,6 +557,7 @@ struct PhotoEditorView: View {
                 .font(.caption2)
                 .foregroundStyle(.white.opacity(0.35))
             editSlider("半径", value: $brushRadius, range: 0.03...0.2, bipolar: false)
+                .padding(.horizontal, 12)
             editSlider("强度", value: $brushStrength, range: 0.1...1, bipolar: false)
                 .padding(.horizontal, 12)
         }
@@ -737,43 +738,74 @@ struct PhotoEditorView: View {
 
     // MARK: Logic
 
-    private func loadBase() {
+    private func loadCurrentPhoto() async {
+        renderGeneration += 1
+        isRendering = false
+        pendingAdjustments = nil
+        basePreview = nil
+        previewImage = nil
         face = nil
         faceChecked = false
-        previewImage = nil
-        basePreview = nil
         let p = currentPhoto
-        // 预览代理图：ImageIO / RAW decoder @ 1280, scale 1
-        if let preview = p.loadImage(maxPixelSize: previewMaxPixels) {
-            basePreview = preview
-            fullImage = p.isRAW ? preview : (p.loadImage(maxPixelSize: 6000) ?? preview)
-            face = FaceDetector.primaryFace(in: preview)
-            faceChecked = true
-            schedulePreview(adjustments)
-        } else {
+        adjustments = studio.adjustments(for: p)
+        undoStack.removeAll()
+        redoStack.removeAll()
+
+        let preview = await Task.detached(priority: .userInitiated) {
+            p.loadImage(maxPixelSize: previewMaxPixels)
+        }.value
+        guard !Task.isCancelled, p.id == currentPhotoID else { return }
+        guard let preview else {
             flash("无法打开图片")
+            return
+        }
+        basePreview = preview
+        if adjustments.isIdentity {
+            previewImage = preview
+        } else {
+            schedulePreview(adjustments)
+        }
+
+        let detectedFace = await Task.detached(priority: .utility) {
+            FaceDetector.primaryFace(in: preview)
+        }.value
+        guard !Task.isCancelled, p.id == currentPhotoID else { return }
+        face = detectedFace
+        faceChecked = true
+        if adjustments.hasBeauty {
+            schedulePreview(adjustments)
         }
     }
 
     private func schedulePreview(_ value: PhotoEditAdjustments) {
+        guard let base = basePreview else { return }
+        if value.isIdentity {
+            renderGeneration += 1
+            pendingAdjustments = nil
+            isRendering = false
+            previewImage = base
+            return
+        }
         pendingAdjustments = value
         guard !isRendering else { return }
         isRendering = true
-        let toRender = value
+        let generation = renderGeneration
+        let target = pendingAdjustments ?? value
         pendingAdjustments = nil
-        let base = basePreview
         let faceObs = face
         Task.detached(priority: .userInitiated) {
-            let rendered: UIImage?
-            if let base {
-                rendered = PhotoEditEngine.render(image: base, adjustments: toRender, maxPixelSize: nil, faceObservation: faceObs)
-            } else {
-                rendered = nil
-            }
+            let rendered = PhotoEditEngine.render(
+                image: base,
+                adjustments: target,
+                maxPixelSize: previewMaxPixels,
+                faceObservation: target.hasBeauty ? faceObs : nil
+            )
             await MainActor.run {
+                guard renderGeneration == generation else { return }
                 previewImage = rendered ?? base
                 isRendering = false
                 if let pending = pendingAdjustments {
+                    pendingAdjustments = nil
                     schedulePreview(pending)
                 }
             }
@@ -831,32 +863,75 @@ struct PhotoEditorView: View {
         flash("已保存预设「\(name)」")
     }
 
+    private static func renderExportData(
+        photo p: CapturedPhoto,
+        adjustments adj: PhotoEditAdjustments,
+        face faceObs: VNFaceObservation?,
+        fallback: UIImage?
+    ) async -> Data? {
+        await Task.detached(priority: .userInitiated) { () -> Data? in
+            let full: UIImage?
+            if p.isRAW {
+                full = fallback ?? p.loadImage(maxPixelSize: 6000)
+            } else {
+                full = p.loadImage(maxPixelSize: 6000) ?? fallback
+            }
+            guard let full else { return nil }
+            return PhotoEditEngine.exportJPEG(image: full, adjustments: adj, faceObservation: faceObs)
+        }.value
+    }
+
     private func exportToAlbum() {
-        guard let full = fullImage,
-              let data = PhotoEditEngine.exportJPEG(image: full, adjustments: adjustments, faceObservation: face) else {
-            flash("导出失败")
-            return
-        }
+        guard !isExporting else { return }
+        isExporting = true
+        flash("正在导出…")
+        let p = currentPhoto
+        let adj = adjustments
+        let faceObs = face
+        let fallback = basePreview
         Task {
-            let message = await studio.saveEditedJPEGToAlbum(data: data, suggestedName: currentPhoto.fileName)
+            guard let data = await Self.renderExportData(photo: p, adjustments: adj, face: faceObs, fallback: fallback) else {
+                isExporting = false
+                flash("导出失败")
+                return
+            }
+            let message = await studio.saveEditedJPEGToAlbum(data: data, suggestedName: p.fileName)
+            isExporting = false
             flash(message)
         }
     }
 
     private func exportAndShare() {
-        guard let full = fullImage,
-              let data = PhotoEditEngine.exportJPEG(image: full, adjustments: adjustments, faceObservation: face) else {
-            flash("导出失败")
-            return
-        }
-        let stem = (currentPhoto.fileName as NSString).deletingPathExtension
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(stem)-edited.jpg")
-        do {
-            try data.write(to: url, options: .atomic)
-            exportURL = url
-            showExportShare = true
-        } catch {
-            flash("分享文件写入失败")
+        guard !isExporting else { return }
+        isExporting = true
+        flash("正在导出…")
+        let p = currentPhoto
+        let adj = adjustments
+        let faceObs = face
+        let fallback = basePreview
+        let stem = (p.fileName as NSString).deletingPathExtension
+        Task {
+            guard let data = await Self.renderExportData(photo: p, adjustments: adj, face: faceObs, fallback: fallback) else {
+                isExporting = false
+                flash("导出失败")
+                return
+            }
+            let url = await Task.detached(priority: .userInitiated) { () -> URL? in
+                let target = FileManager.default.temporaryDirectory.appendingPathComponent("\(stem)-edited.jpg")
+                do {
+                    try data.write(to: target, options: .atomic)
+                    return target
+                } catch {
+                    return nil
+                }
+            }.value
+            isExporting = false
+            if let url {
+                exportURL = url
+                showExportShare = true
+            } else {
+                flash("分享文件写入失败")
+            }
         }
     }
 

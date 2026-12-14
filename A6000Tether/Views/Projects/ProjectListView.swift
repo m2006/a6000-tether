@@ -24,7 +24,7 @@ struct ProjectListView: View {
                                     NavigationLink {
                                         ProjectLibraryView(projectID: project.id)
                                     } label: {
-                                        ProjectCoverCard(project: project, cover: studio.coverImage(for: project))
+                                        ProjectCoverCard(project: project)
                                     }
                                     .buttonStyle(.plain)
                                     .contextMenu {
@@ -62,8 +62,8 @@ struct ProjectListView: View {
                 TextField("名称", text: $renameText)
                 Button("保存") {
                     if let p = renameTarget {
-                        studio.openProject(p)
-                        studio.renameCurrentProject(renameText)
+                        let trimmed = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        studio.renameProject(p, to: trimmed.isEmpty ? p.name : trimmed)
                     }
                     renameTarget = nil
                 }
@@ -157,7 +157,26 @@ struct ProjectListView: View {
 
 private struct ProjectCoverCard: View {
     let project: StudioProject
-    let cover: UIImage?
+    @State private var cover: UIImage?
+
+    init(project: StudioProject) {
+        self.project = project
+        if let name = project.coverFileName {
+            let url = PhotoStore.documentsURL
+                .appendingPathComponent("Projects", isDirectory: true)
+                .appendingPathComponent(project.id.uuidString, isDirectory: true)
+                .appendingPathComponent("photos", isDirectory: true)
+                .appendingPathComponent(name)
+            let photo = CapturedPhoto(fileURL: url, fileName: name, byteCount: 0)
+            _cover = State(initialValue: PhotoImageCache.shared.cachedThumbnail(for: photo, maxPixelSize: 720))
+        } else {
+            _cover = State(initialValue: nil)
+        }
+    }
+
+    private var coverTaskID: String {
+        "\(project.id.uuidString)|\(project.coverFileName ?? "auto")"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -188,6 +207,23 @@ private struct ProjectCoverCard: View {
                     .foregroundStyle(StudioTheme.secondary)
             }
             .padding(.horizontal, 2)
+        }
+        .task(id: coverTaskID) {
+            if let name = project.coverFileName {
+                let url = PhotoStore.documentsURL
+                    .appendingPathComponent("Projects", isDirectory: true)
+                    .appendingPathComponent(project.id.uuidString, isDirectory: true)
+                    .appendingPathComponent("photos", isDirectory: true)
+                    .appendingPathComponent(name)
+                let photo = CapturedPhoto(fileURL: url, fileName: name, byteCount: 0)
+                if let cached = PhotoImageCache.shared.cachedThumbnail(for: photo, maxPixelSize: 720) {
+                    cover = cached
+                    return
+                }
+            }
+            let loaded = await PhotoImageCache.shared.coverImage(for: project, maxPixelSize: 720)
+            guard !Task.isCancelled else { return }
+            cover = loaded
         }
     }
 }

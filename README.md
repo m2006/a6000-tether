@@ -26,5 +26,5 @@ iPhone 影像工作台：项目制管理照片，支持索尼 A6000 有线联机
 
 - Bundle ID：`com.xlan7.a6000-tether`
 - 显示名：澜影像
-- 版本：1.0.4（build 5）
+- 版本：1.0.6（build 7）
 - `xcodegen generate` 后由 GitHub Actions 打未签名 IPA
